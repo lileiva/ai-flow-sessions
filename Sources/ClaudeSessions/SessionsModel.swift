@@ -1,0 +1,102 @@
+import Foundation
+import SessionCore
+
+/// Tails ~/.claude-sessions/events.jsonl and keeps the session list up to date.
+@MainActor
+final class SessionsModel: ObservableObject {
+    @Published private(set) var sessions: [Session] = []
+    @Published private(set) var now = Date()
+
+    private var store = SessionStore()
+    private var offset: UInt64 = 0
+    private var pending = ""
+    private var ticks = 0
+    private var summarizing: Set<String> = []
+    private var notifiedBlocked: Set<String> = []
+    private var timer: Timer?
+
+    let eventsURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude-sessions/events.jsonl")
+
+    var needsYouCount: Int { sessions.filter { $0.status != .working }.count }
+
+    init() {
+        readNewEvents(isReplay: true)
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        now = Date()
+        readNewEvents(isReplay: false)
+        ticks += 1
+        if ticks % 10 == 0 { pruneDeadSessions() }
+    }
+
+    private func readNewEvents(isReplay: Bool) {
+        guard let handle = try? FileHandle(forReadingFrom: eventsURL) else { return }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        if size < offset { offset = 0; store = SessionStore() }   // file was truncated/rotated
+        guard size > offset else { return }
+        try? handle.seek(toOffset: offset)
+        let chunk = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+        offset = size
+
+        // Keep a partial trailing line for the next read.
+        var lines = (pending + chunk).components(separatedBy: "\n")
+        pending = lines.removeLast()
+        for line in lines {
+            guard let e = HookEvent.parse(line: line) else { continue }
+            store.apply(e)
+        }
+        if isReplay { pruneDeadSessions() }
+        publish(notify: !isReplay)
+    }
+
+    /// Sessions killed without SessionEnd (closed tab, crash) would otherwise stay forever.
+    private func pruneDeadSessions() {
+        let dead = store.sessions.values
+            .filter { !$0.tty.isEmpty && !TerminalJumper.ttyRunsClaude($0.tty) }
+            .map(\.id)
+        guard !dead.isEmpty else { return }
+        store.remove(ids: dead)
+        publish(notify: false)
+    }
+
+    private func publish(notify: Bool) {
+        sessions = SessionOrdering.ordered(Array(store.sessions.values))
+        for s in sessions where s.status != .working && s.summary == nil {
+            summarize(s)
+        }
+        let blocked = Set(sessions.filter { $0.status == .blocked }.map(\.id))
+        if notify {
+            for s in sessions where s.status == .blocked && !notifiedBlocked.contains(s.id) {
+                Notifier.post(title: "\(s.projectName) necesita permiso",
+                              body: Transcript.lastTurns(path: s.transcriptPath, limit: 1).first?.text ?? "")
+            }
+        }
+        notifiedBlocked = blocked
+    }
+
+    private func summarize(_ s: Session) {
+        let key = "\(s.id)@\(s.statusSince.timeIntervalSince1970)"
+        guard !summarizing.contains(key) else { return }
+        summarizing.insert(key)
+        let since = s.statusSince
+        Task.detached {
+            let summary = await Summarizer.summarize(transcriptPath: s.transcriptPath)
+            await MainActor.run {
+                // Drop stale results if the session moved on meanwhile.
+                guard let summary, self.store.sessions[s.id]?.statusSince == since else { return }
+                self.store.setSummary(summary, for: s.id)
+                self.sessions = SessionOrdering.ordered(Array(self.store.sessions.values))
+            }
+        }
+    }
+
+    func history(for s: Session, limit: Int) -> [Turn] {
+        Transcript.lastTurns(path: s.transcriptPath, limit: limit)
+    }
+}
