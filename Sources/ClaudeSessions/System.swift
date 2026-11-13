@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import SessionCore
+import UserNotifications
 
 @discardableResult
 func run(_ path: String, _ args: [String], stdin: String? = nil, env: [String: String] = [:],
@@ -75,14 +77,58 @@ enum TerminalJumper {
     }
 }
 
+extension Notification.Name {
+    /// Posted with the session id as `object` when the user clicks a notification.
+    static let selectSession = Notification.Name("ClaudeSessions.selectSession")
+}
+
 enum Notifier {
-    /// osascript works from a bare SwiftPM executable; UNUserNotificationCenter needs a signed .app bundle.
-    static func post(title: String, body: String) {
+    /// Native notifications need a real .app bundle; a bare `swift run` binary falls back to osascript.
+    static var isBundled: Bool { Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app") }
+
+    static func setUp() {
+        guard isBundled else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = NotificationDelegate.shared
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    static func post(title: String, body: String, sessionId: String) {
+        let body = String(body.prefix(180))
+        if isBundled {
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.userInfo = ["sessionId": sessionId]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            return
+        }
         let esc = { (s: String) in s.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"").prefix(180) }
+            .replacingOccurrences(of: "\"", with: "\\\"") }
         DispatchQueue.global().async {
             run("/usr/bin/osascript", ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""])
         }
+    }
+}
+
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["sessionId"] as? String
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .selectSession, object: id)
+        }
+        completionHandler()
     }
 }
 

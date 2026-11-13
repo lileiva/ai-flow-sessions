@@ -1,22 +1,48 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import SessionCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Captured from SwiftUI so a Dock click can bring the window back after it was closed.
+    static var openMainWindow: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A bare SwiftPM executable starts as a background process; make it a real Dock app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        Notifier.setUp()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the window keeps the app (and the terminals inside it) running, like Mail or Slack.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { Self.openMainWindow?() }
+        return true
+    }
+
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let busy = TerminalHost.shared.busyCount
+        if busy > 0 {
+            let alert = NSAlert()
+            alert.messageText = busy == 1 ? "Hay 1 terminal trabajando" : "Hay \(busy) terminales trabajando"
+            alert.informativeText = "Si sales se cierran. Al volver a abrir la app podrás retomar las sesiones de Claude."
+            alert.addButton(withTitle: "Salir")
+            alert.addButton(withTitle: "Cancelar")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
+        TerminalHost.shared.isTerminating = true
+        return .terminateNow
+    }
 }
 
 @main
 struct ClaudeSessionsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = SessionsModel()
-    @StateObject private var host = TerminalHost()
+    @ObservedObject private var host = TerminalHost.shared
 
     var body: some Scene {
         Window("Claude Sessions", id: "main") {
@@ -26,7 +52,36 @@ struct ClaudeSessionsApp: App {
                     NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
                 }
         }
-        .defaultSize(width: 860, height: 520)
+        .defaultSize(width: 980, height: 600)
+
+        Settings { SettingsView() }
+    }
+}
+
+struct SettingsView: View {
+    @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Toggle("Abrir Claude Sessions al iniciar sesión", isOn: $openAtLogin)
+                .disabled(!Notifier.isBundled)
+                .onChange(of: openAtLogin) { _, on in
+                    do {
+                        if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                        error = nil
+                    } catch {
+                        self.error = error.localizedDescription
+                        openAtLogin = SMAppService.mainApp.status == .enabled
+                    }
+                }
+            if !Notifier.isBundled {
+                Text("Disponible al instalar la app con `make install`.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 
@@ -35,11 +90,32 @@ struct MainView: View {
     @ObservedObject var host: TerminalHost
     @State private var selection: String?
     @State private var pinned = false
+    @State private var showSearch = false
+    @Environment(\.openWindow) private var openWindow
 
     private var items: [ListItem] { SessionList.items(sessions: model.sessions, hosted: host.refs) }
     private var selected: ListItem? { selection.flatMap(item(id:)) }
 
     private func item(id: String) -> ListItem? { items.first { $0.id == id } }
+
+    private var restoreBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(host.pendingRestore.count == 1
+                 ? "Tenías 1 sesión abierta en la app"
+                 : "Tenías \(host.pendingRestore.count) sesiones abiertas en la app")
+                .font(.callout.weight(.semibold))
+            HStack {
+                Button("Retomar") { if let t = host.restoreAll() { selection = "host:" + t.id } }
+                    .buttonStyle(.borderedProminent)
+                Button("Descartar") { host.discardRestore() }
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .padding(8)
+    }
 
     /// Looking at a session counts as "read", like opening an email.
     private func markSelectedSeen() {
@@ -60,83 +136,116 @@ struct MainView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(items, selection: $selection) { item in
-                Group {
-                    if let s = item.session {
-                        let t = item.hostedId.flatMap(host.terminal(id:))
-                        SessionRow(session: s, now: model.now, isHosted: t != nil,
-                                   onAnswer: t.map { t in { allow in t.answerPermission(allow: allow) } })
-                    } else if let t = item.hostedId.flatMap(host.terminal(id:)) {
-                        ShellRow()
-                    }
-                }
-                .tag(item.id)
+        let split = NavigationSplitView { sidebar } detail: { detail }
+            .toolbar { toolbarContent }
+            .background { shortcuts }
+        return withLifecycle(withEvents(split))
+    }
+
+    private var sidebar: some View {
+        List(items, selection: $selection) { item in
+            row(for: item).tag(item.id)
+        }
+        // Native double-click/right-click handling; a TapGesture(count: 2) on rows
+        // makes List wait for a second click and swallows/delays selection.
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let s = externalSession(ids) {
+                Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
+                Button("Abrir aquí") { openHere(s) }
             }
-            // Native double-click/right-click handling; a TapGesture(count: 2) on rows
-            // makes List wait for a second click and swallows/delays selection.
-            .contextMenu(forSelectionType: String.self) { ids in
-                if let item = ids.first.flatMap(item(id:)), item.hostedId == nil, let s = item.session {
-                    Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
-                    Button("Abrir aquí") { openHere(s) }
-                }
-            } primaryAction: { ids in
-                if let item = ids.first.flatMap(item(id:)), item.hostedId == nil, let s = item.session {
-                    TerminalJumper.jump(to: s.tty)
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 260, ideal: 300)
-            .overlay {
-                if items.isEmpty {
-                    Text("No hay sesiones.\nCrea una con ＋ o abre `claude` en iTerm.")
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } detail: {
-            if let item = selected {
-                if let t = item.hostedId.flatMap(host.terminal(id:)) {
-                    VStack(spacing: 0) {
-                        HostedHeader(session: item.session, now: model.now) { allow in
-                            t.answerPermission(allow: allow)
-                        }
-                        Divider()
-                        TerminalContainer(terminal: t).id(t.id)
-                    }
-                } else if let s = item.session {
-                    SessionDetail(session: s, now: model.now, history: model.history(for: s, limit: 10)) {
-                        openHere(s)
-                    }
-                }
-            } else {
-                Text("Elige una sesión o crea una con ＋").foregroundStyle(.secondary)
+        } primaryAction: { ids in
+            if let s = externalSession(ids) { TerminalJumper.jump(to: s.tty) }
+        }
+        .navigationSplitViewColumnWidth(min: 260, ideal: 300)
+        .safeAreaInset(edge: .top) {
+            if !host.pendingRestore.isEmpty { restoreBanner }
+        }
+        .overlay {
+            if items.isEmpty {
+                Text("No hay sesiones.\nCrea una con ＋ o abre `claude` en iTerm.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
             }
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    selection = "host:" + host.newShell().id
-                } label: { Image(systemName: "plus") }
-                .help("Nueva terminal (⌘T): ve a tu carpeta y escribe claude")
-                .keyboardShortcut("t", modifiers: .command)
+    }
+
+    @ViewBuilder private func row(for item: ListItem) -> some View {
+        let t = item.hostedId.flatMap(host.terminal(id:))
+        if let s = item.session {
+            SessionRow(session: s, now: model.now, isHosted: t != nil, git: model.git[s.cwd],
+                       onAnswer: t.map { t in { allow in t.answerPermission(allow: allow) } })
+        } else if t != nil {
+            ShellRow()
+        }
+    }
+
+    private func externalSession(_ ids: Set<String>) -> Session? {
+        guard let item = ids.first.flatMap(item(id:)), item.hostedId == nil else { return nil }
+        return item.session
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let item = selected, let t = item.hostedId.flatMap(host.terminal(id:)) {
+            VStack(spacing: 0) {
+                HostedHeader(session: item.session, now: model.now) { allow in t.answerPermission(allow: allow) }
+                Divider()
+                TerminalContainer(terminal: t).id(t.id)
             }
-            ToolbarItem {
-                Toggle(isOn: $pinned) { Image(systemName: pinned ? "pin.fill" : "pin") }
-                    .help("Mantener la ventana encima de las demás")
+        } else if let s = selected?.session {
+            SessionDetail(session: s, now: model.now, history: model.history(for: s, limit: 10)) { openHere(s) }
+        } else {
+            Text("Elige una sesión o crea una con ＋").foregroundStyle(.secondary)
+        }
+    }
+
+    @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
+        ToolbarItem {
+            Button {
+                selection = "host:" + host.newShell(in: selected?.session?.cwd).id
+            } label: { Image(systemName: "plus") }
+            .help("Nueva terminal (⌘T), en la carpeta de la sesión seleccionada")
+            .keyboardShortcut("t", modifiers: .command)
+        }
+        ToolbarItem {
+            Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
+                .help("Buscar en todas las conversaciones (⌘F)")
+                .keyboardShortcut("f", modifiers: .command)
+        }
+        ToolbarItem {
+            Toggle(isOn: $pinned) { Image(systemName: pinned ? "pin.fill" : "pin") }
+                .help("Mantener la ventana encima de las demás")
+        }
+    }
+
+    private func withEvents(_ content: some View) -> some View {
+        content
+            .onChange(of: pinned) { _, on in
+                NSApp.windows.forEach { $0.level = on ? .floating : .normal }
             }
-        }
-        .onChange(of: pinned) { _, on in
-            NSApp.windows.forEach { $0.level = on ? .floating : .normal }
-        }
-        .onChange(of: items.map(\.id), initial: true) { _, ids in
-            if selection == nil || !ids.contains(selection!) { selection = ids.first }
-        }
-        .onChange(of: selection) { _, _ in markSelectedSeen() }
-        .onChange(of: model.sessions) { _, _ in markSelectedSeen() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            markSelectedSeen()
-        }
-        .background { shortcuts }
+            .onChange(of: items.map(\.id), initial: true) { _, ids in
+                if selection == nil || !ids.contains(selection!) { selection = ids.first }
+            }
+            .onChange(of: selection) { _, _ in markSelectedSeen() }
+            .onChange(of: model.sessions) { _, _ in markSelectedSeen() }
+            .onChange(of: items) { _, items in host.saveRestorable(SessionList.restorable(items)) }
+    }
+
+    private func withLifecycle(_ content: some View) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .selectSession)) { note in
+                guard let id = note.object as? String,
+                      let item = items.first(where: { $0.session?.id == id }) else { return }
+                selection = item.id
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                markSelectedSeen()
+            }
+            .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
+            .sheet(isPresented: $showSearch) {
+                SearchView { r in
+                    selection = "host:" + host.start(cwd: r.cwd, resumeSessionId: r.id).id
+                }
+            }
     }
 }
 
@@ -241,6 +350,7 @@ struct SessionRow: View {
     let session: Session
     let now: Date
     var isHosted = false
+    var git: GitStatus? = nil
     var onAnswer: ((Bool) -> Void)?
 
     var body: some View {
@@ -263,6 +373,10 @@ struct SessionRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if let git {
+                    Label(git.label, systemImage: "arrow.triangle.branch")
+                        .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                }
                 if session.status == .blocked, let onAnswer {
                     PermissionButtons(onAnswer: onAnswer).padding(.top, 2)
                 }

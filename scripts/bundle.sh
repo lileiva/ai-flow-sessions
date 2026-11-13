@@ -1,0 +1,46 @@
+#!/bin/bash
+# Builds build/Claude Sessions.app (release, ad-hoc signed). `make install` copies it to ~/Applications.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+swift build -c release --product ClaudeSessions
+bin=$(swift build -c release --show-bin-path)
+
+app="build/Claude Sessions.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/ClaudeSessions" "$app/Contents/MacOS/ClaudeSessions"
+# SwiftPM resource bundles (SwiftTerm) are looked up in Contents/Resources.
+for b in "$bin"/*.bundle; do [ -e "$b" ] && cp -R "$b" "$app/Contents/Resources/"; done
+
+if [ ! -f build/AppIcon.icns ]; then
+  rm -rf build/AppIcon.iconset
+  swift scripts/make-icon.swift build/AppIcon.iconset
+  iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
+fi
+cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+
+version=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Claude Sessions</string>
+  <key>CFBundleDisplayName</key><string>Claude Sessions</string>
+  <key>CFBundleIdentifier</key><string>local.claude-sessions</string>
+  <key>CFBundleExecutable</key><string>ClaudeSessions</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Para llevarte a la pestaña de iTerm2 o Terminal donde corre cada sesión de Claude.</string>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "$app"
+echo "Built $app"

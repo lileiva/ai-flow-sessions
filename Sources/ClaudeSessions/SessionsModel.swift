@@ -6,6 +6,8 @@ import SessionCore
 final class SessionsModel: ObservableObject {
     @Published private(set) var sessions: [Session] = []
     @Published private(set) var now = Date()
+    /// Git branch/diff per working directory, refreshed in the background.
+    @Published private(set) var git: [String: GitStatus] = [:]
 
     private var store = SessionStore()
     private var offset: UInt64 = 0
@@ -38,6 +40,7 @@ final class SessionsModel: ObservableObject {
         readNewEvents(isReplay: false)
         ticks += 1
         if ticks % 10 == 0 { pruneDeadSessions() }
+        if ticks % 15 == 1 { refreshGit() }
     }
 
     private func readNewEvents(isReplay: Bool) {
@@ -86,6 +89,7 @@ final class SessionsModel: ObservableObject {
 
     private func publish(notify: Bool) {
         sessions = SessionOrdering.ordered(Array(store.sessions.values))
+        refreshGit()
         for s in sessions where s.status != .working && s.summary == nil {
             summarize(s)
         }
@@ -93,7 +97,8 @@ final class SessionsModel: ObservableObject {
         if notify {
             for s in sessions where s.status == .blocked && !notifiedBlocked.contains(s.id) {
                 Notifier.post(title: "\(s.projectName) necesita permiso",
-                              body: Transcript.lastTurns(path: s.transcriptPath, limit: 1).first?.text ?? "")
+                              body: Transcript.lastTurns(path: s.transcriptPath, limit: 1).first?.text ?? "",
+                              sessionId: s.id)
             }
         }
         notifiedBlocked = blocked
@@ -112,6 +117,20 @@ final class SessionsModel: ObservableObject {
                 self.store.setSummary(summary, for: s.id)
                 self.sessions = SessionOrdering.ordered(Array(self.store.sessions.values))
             }
+        }
+    }
+
+    private func refreshGit() {
+        let dirs = Set(sessions.map(\.cwd))
+        Task.detached {
+            var result: [String: GitStatus] = [:]
+            for dir in dirs {
+                guard let branch = run("/usr/bin/git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]) else { continue }
+                let stat = run("/usr/bin/git", ["-C", dir, "diff", "--shortstat", "HEAD"]) ?? ""
+                result[dir] = GitStatus(branch: branch, shortstat: stat)
+            }
+            let snapshot = result
+            await MainActor.run { self.git = snapshot }
         }
     }
 

@@ -43,3 +43,28 @@ public enum Transcript {
         return Turn(role: type == "user" ? .user : .assistant, text: trimmed)
     }
 }
+
+extension Transcript {
+    /// First match of `query` (case-insensitive) with `radius` characters of context on each side.
+    public static func snippet(in turns: [Turn], matching query: String, radius: Int) -> String? {
+        for turn in turns {
+            let text = turn.text.replacingOccurrences(of: "\n", with: " ")
+            guard let r = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
+            let start = text.index(r.lowerBound, offsetBy: -radius, limitedBy: text.startIndex) ?? text.startIndex
+            let end = text.index(r.upperBound, offsetBy: radius, limitedBy: text.endIndex) ?? text.endIndex
+            return (start > text.startIndex ? "…" : "") + text[start..<end] + (end < text.endIndex ? "…" : "")
+        }
+        return nil
+    }
+
+    /// The working directory recorded in a transcript (every message line carries `cwd`).
+    public static func cwd(fromJSONL jsonl: String) -> String? {
+        for line in jsonl.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let cwd = obj["cwd"] as? String, !cwd.isEmpty else { continue }
+            return cwd
+        }
+        return nil
+    }
+}

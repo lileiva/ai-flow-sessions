@@ -30,3 +30,19 @@ public enum SessionList {
         return items
     }
 }
+
+/// A session that was running inside the app and can be reopened with `claude --resume`.
+public struct Restorable: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let cwd: String
+    public init(sessionId: String, cwd: String) { self.sessionId = sessionId; self.cwd = cwd }
+}
+
+extension SessionList {
+    public static func restorable(_ items: [ListItem]) -> [Restorable] {
+        items.compactMap { item in
+            guard item.hostedId != nil, let s = item.session else { return nil }
+            return Restorable(sessionId: s.id, cwd: s.cwd)
+        }
+    }
+}

@@ -68,7 +68,49 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
 /// Owns the embedded terminals. They stay alive while you switch between sessions.
 @MainActor
 final class TerminalHost: ObservableObject {
+    /// Shared so the app delegate can ask about open terminals on quit.
+    static let shared = TerminalHost()
+
     @Published private(set) var terminals: [HostedTerminal] = []
+    /// Sessions that were open inside the app last time it ran.
+    @Published private(set) var pendingRestore: [Restorable] = []
+    /// Set while quitting so dying terminals don't wipe the restore list.
+    var isTerminating = false
+
+    private let restoreURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude-sessions/hosted.json")
+
+    private init() {
+        if let data = try? Data(contentsOf: restoreURL),
+           let list = try? JSONDecoder().decode([Restorable].self, from: data) {
+            pendingRestore = list
+        }
+    }
+
+    /// Called whenever the list changes; keeps the file current even if the app crashes.
+    func saveRestorable(_ list: [Restorable]) {
+        guard !isTerminating, pendingRestore.isEmpty else { return }
+        try? JSONEncoder().encode(list).write(to: restoreURL, options: .atomic)
+    }
+
+    func restoreAll() -> HostedTerminal? {
+        let list = pendingRestore
+        pendingRestore = []
+        return list.map { start(cwd: $0.cwd, resumeSessionId: $0.sessionId) }.last
+    }
+
+    func discardRestore() {
+        pendingRestore = []
+        try? FileManager.default.removeItem(at: restoreURL)
+    }
+
+    /// Terminals still running something (claude or a command) besides the bare shell.
+    var busyCount: Int {
+        terminals.filter { t in
+            let pid = t.view.process.shellPid
+            return pid > 0 && run("/usr/bin/pgrep", ["-P", "\(pid)"]) != nil
+        }.count
+    }
 
     @discardableResult
     func start(cwd: String, resumeSessionId: String? = nil) -> HostedTerminal {
@@ -82,8 +124,8 @@ final class TerminalHost: ObservableObject {
 
     var refs: [HostedRef] { terminals.map(\.ref) }
 
-    /// New console tab in $HOME; the user cds wherever and types `claude`.
-    func newShell() -> HostedTerminal {
-        start(cwd: FileManager.default.homeDirectoryForCurrentUser.path)
+    /// New console tab; the user cds wherever and types `claude`. Defaults to $HOME.
+    func newShell(in cwd: String? = nil) -> HostedTerminal {
+        start(cwd: cwd ?? FileManager.default.homeDirectoryForCurrentUser.path)
     }
 }
