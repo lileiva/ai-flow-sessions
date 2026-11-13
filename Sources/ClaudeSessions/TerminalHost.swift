@@ -7,13 +7,13 @@ import SessionCore
 final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
     let id = UUID().uuidString
     let cwd: String
-    let view: LocalProcessTerminalView
+    let view: DropTerminalView
     private(set) var tty = ""
     var onExit: ((HostedTerminal) -> Void)?
 
     init(cwd: String, resumeSessionId: String?) {
         self.cwd = cwd
-        view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        view = DropTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
         view.processDelegate = self
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -127,5 +127,33 @@ final class TerminalHost: ObservableObject {
     /// New console tab; the user cds wherever and types `claude`. Defaults to $HOME.
     func newShell(in cwd: String? = nil) -> HostedTerminal {
         start(cwd: cwd ?? FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+}
+
+/// Embedded terminal that accepts files dragged from Finder (or images from anywhere), like iTerm:
+/// the escaped path is typed in, so Claude Code attaches images and reads files the same way.
+final class DropTerminalView: LocalProcessTerminalView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not used") }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let paths = fileURLs(sender).map(\.path)
+        guard !paths.isEmpty else { return false }
+        send(txt: DroppedPaths.text(for: paths))
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 }
