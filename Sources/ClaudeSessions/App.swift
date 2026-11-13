@@ -25,14 +25,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let busy = TerminalHost.shared.busyCount
-        if busy > 0 {
-            let alert = NSAlert()
-            alert.messageText = busy == 1 ? "Hay 1 terminal trabajando" : "Hay \(busy) terminales trabajando"
-            alert.informativeText = "Si sales se cierran. Al volver a abrir la app podrás retomar las sesiones de Claude."
-            alert.addButton(withTitle: "Salir")
-            alert.addButton(withTitle: "Cancelar")
-            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
-        }
+        let alert = NSAlert()
+        alert.messageText = "¿Seguro que quieres cerrar Claude Sessions?"
+        alert.informativeText = busy == 0
+            ? "Dejarás de ver el estado de tus sesiones."
+            : (busy == 1 ? "Hay 1 terminal trabajando dentro de la app y se cerrará."
+                         : "Hay \(busy) terminales trabajando dentro de la app y se cerrarán.")
+              + " Al volver a abrir la app podrás retomar las sesiones de Claude."
+        alert.addButton(withTitle: "Cerrar")
+        alert.addButton(withTitle: "Cancelar")
+        // Keep "Cancelar" safe: Esc cancels, Enter closes.
+        alert.buttons[1].keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         TerminalHost.shared.isTerminating = true
         return .terminateNow
     }
@@ -88,13 +92,19 @@ struct SettingsView: View {
 struct MainView: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject var host: TerminalHost
-    @State private var selection: String?
+    /// ⌘-click several rows to see their terminals side by side.
+    @State private var selection: Set<String> = []
     @State private var pinned = false
     @State private var showSearch = false
     @Environment(\.openWindow) private var openWindow
 
     private var items: [ListItem] { SessionList.items(sessions: model.sessions, hosted: host.refs) }
-    private var selected: ListItem? { selection.flatMap(item(id:)) }
+    /// Selected rows in list order.
+    private var selectedItems: [ListItem] { items.filter { selection.contains($0.id) } }
+    /// The single selected row, when only one is selected.
+    private var selected: ListItem? { selection.count == 1 ? selectedItems.first : nil }
+
+    private func select(_ id: String) { selection = [id] }
 
     private func item(id: String) -> ListItem? { items.first { $0.id == id } }
 
@@ -105,7 +115,7 @@ struct MainView: View {
                  : "Tenías \(host.pendingRestore.count) sesiones abiertas en la app")
                 .font(.callout.weight(.semibold))
             HStack {
-                Button("Retomar") { if let t = host.restoreAll() { selection = "host:" + t.id } }
+                Button("Retomar") { if let t = host.restoreAll() { select("host:" + t.id) } }
                     .buttonStyle(.borderedProminent)
                 Button("Descartar") { host.discardRestore() }
             }
@@ -119,20 +129,22 @@ struct MainView: View {
 
     /// Looking at a session counts as "read", like opening an email.
     private func markSelectedSeen() {
-        guard NSApp.isActive, let s = selected?.session, s.status == .waiting, !s.seen else { return }
-        model.markSeen(s.id)
+        guard NSApp.isActive else { return }
+        for s in selectedItems.compactMap(\.session) where s.status == .waiting && !s.seen {
+            model.markSeen(s.id)
+        }
     }
 
     /// ⌘J: the top session that needs you (the list is already ordered by urgency).
     private func selectNextNeedingYou() {
-        if let next = items.first(where: { $0.session?.needsYou == true && $0.id != selection })
+        if let next = items.first(where: { $0.session?.needsYou == true && !selection.contains($0.id) })
             ?? items.first(where: { $0.session?.needsYou == true }) {
-            selection = next.id
+            select(next.id)
         }
     }
 
     private func openHere(_ s: Session) {
-        selection = "host:" + host.start(cwd: s.cwd, resumeSessionId: s.id).id
+        select("host:" + host.start(cwd: s.cwd, resumeSessionId: s.id).id)
     }
 
     var body: some View {
@@ -185,7 +197,9 @@ struct MainView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let item = selected, let t = item.hostedId.flatMap(host.terminal(id:)) {
+        if selection.count > 1 {
+            MultiPane(items: Array(selectedItems.prefix(4)), host: host, now: model.now) { s in openHere(s) }
+        } else if let item = selected, let t = item.hostedId.flatMap(host.terminal(id:)) {
             VStack(spacing: 0) {
                 HostedHeader(session: item.session, now: model.now) { allow in t.answerPermission(allow: allow) }
                 Divider()
@@ -201,7 +215,7 @@ struct MainView: View {
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         ToolbarItem {
             Button {
-                selection = "host:" + host.newShell(in: selected?.session?.cwd).id
+                select("host:" + host.newShell(in: selectedItems.first?.session?.cwd).id)
             } label: { Image(systemName: "plus") }
             .help("Nueva terminal (⌘T), en la carpeta de la sesión seleccionada")
             .keyboardShortcut("t", modifiers: .command)
@@ -223,7 +237,8 @@ struct MainView: View {
                 NSApp.windows.forEach { $0.level = on ? .floating : .normal }
             }
             .onChange(of: items.map(\.id), initial: true) { _, ids in
-                if selection == nil || !ids.contains(selection!) { selection = ids.first }
+                selection = selection.filter(ids.contains)
+                if selection.isEmpty, let first = ids.first { select(first) }
             }
             .onChange(of: selection) { _, _ in markSelectedSeen() }
             .onChange(of: model.sessions) { _, _ in markSelectedSeen() }
@@ -235,7 +250,7 @@ struct MainView: View {
             .onReceive(NotificationCenter.default.publisher(for: .selectSession)) { note in
                 guard let id = note.object as? String,
                       let item = items.first(where: { $0.session?.id == id }) else { return }
-                selection = item.id
+                select(item.id)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 markSelectedSeen()
@@ -243,7 +258,7 @@ struct MainView: View {
             .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
             .sheet(isPresented: $showSearch) {
                 SearchView { r in
-                    selection = "host:" + host.start(cwd: r.cwd, resumeSessionId: r.id).id
+                    select("host:" + host.start(cwd: r.cwd, resumeSessionId: r.id).id)
                 }
             }
     }
@@ -255,7 +270,7 @@ extension MainView {
         ZStack {
             Button("") { selectNextNeedingYou() }.keyboardShortcut("j", modifiers: .command)
             ForEach(1..<10) { n in
-                Button("") { if items.indices.contains(n - 1) { selection = items[n - 1].id } }
+                Button("") { if items.indices.contains(n - 1) { select(items[n - 1].id) } }
                     .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
             }
         }
@@ -264,9 +279,52 @@ extension MainView {
     }
 }
 
+/// Up to 4 selected sessions side by side: 2 in columns, 3–4 in a 2×2 grid.
+struct MultiPane: View {
+    let items: [ListItem]
+    let host: TerminalHost
+    let now: Date
+    let openHere: (Session) -> Void
+
+    var body: some View {
+        let rows = items.count <= 2 ? [items] : [Array(items.prefix(2)), Array(items.dropFirst(2))]
+        VSplitView {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HSplitView {
+                    ForEach(row) { item in pane(item).frame(minWidth: 240, minHeight: 160) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func pane(_ item: ListItem) -> some View {
+        if let t = item.hostedId.flatMap(host.terminal(id:)) {
+            VStack(spacing: 0) {
+                HostedHeader(session: item.session, now: now) { allow in t.answerPermission(allow: allow) }
+                Divider()
+                TerminalContainer(terminal: t, autoFocus: false).id(t.id)
+            }
+        } else if let s = item.session {
+            // iTerm/Terminal sessions can't be embedded; offer to bring them in.
+            VStack(spacing: 10) {
+                HostedHeader(session: s, now: now)
+                Spacer()
+                Text("Corre en iTerm/Terminal").foregroundStyle(.secondary)
+                HStack {
+                    Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
+                    Button("Abrir aquí") { openHere(s) }
+                }
+                Spacer()
+            }
+        }
+    }
+}
+
 /// Hosts the long-lived terminal NSView; SwiftUI only re-parents it, never recreates it.
 struct TerminalContainer: NSViewRepresentable {
     let terminal: HostedTerminal
+    /// In split view, keep keyboard focus where the user clicked instead of the last pane drawn.
+    var autoFocus = true
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -289,14 +347,15 @@ struct TerminalContainer: NSViewRepresentable {
             v.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
             v.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        DispatchQueue.main.async { v.window?.makeFirstResponder(v) }
+        if autoFocus { DispatchQueue.main.async { v.window?.makeFirstResponder(v) } }
     }
 }
 
 struct HostedHeader: View {
     let session: Session?
     let now: Date
-    let onAnswer: (Bool) -> Void
+    /// nil for sessions outside the app: we can't type into their terminal.
+    var onAnswer: ((Bool) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -305,7 +364,7 @@ struct HostedHeader: View {
                 Text(s.projectName).font(.headline)
                 Text("\(s.status.label) · \(s.minutes(at: now)) min").foregroundStyle(.secondary).monospacedDigit()
                 Text(s.summary ?? "").foregroundStyle(.secondary).lineLimit(1)
-                if s.status == .blocked {
+                if s.status == .blocked, let onAnswer {
                     Spacer()
                     PermissionButtons(onAnswer: onAnswer)
                 }

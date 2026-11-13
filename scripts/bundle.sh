@@ -42,5 +42,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$app"
+# Stable identity (scripts/setup-signing.sh) keeps macOS permissions across rebuilds;
+# fall back to ad-hoc, which makes macOS ask for permissions again after each install.
+KC="$HOME/.claude-sessions/signing.keychain-db"
+ID="Claude Sessions Local Signing"
+if [ -f "$KC" ] && security find-identity -v -p codesigning "$KC" 2>/dev/null | grep -q "$ID"; then
+  security unlock-keychain -p claude-sessions "$KC"
+  codesign --force --deep --sign "$ID" "$app"
+else
+  echo "Aviso: firmando ad-hoc (corre scripts/setup-signing.sh una vez para no perder permisos)"
+  codesign --force --deep --sign - "$app"
+fi
 echo "Built $app"
