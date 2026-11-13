@@ -32,6 +32,12 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
 
     func terminate() { view.process.terminate() }
 
+    /// Answers Claude's permission prompt: Enter takes the highlighted default ("Yes"),
+    /// Esc declines and lets you tell Claude what to do instead.
+    func answerPermission(allow: Bool) {
+        view.send(data: ArraySlice(Array((allow ? "\r" : "\u{1b}").utf8)))
+    }
+
     /// If the app was launched from inside a Claude session it inherits CLAUDECODE & co;
     /// passing those on makes the embedded claude believe it is nested.
     private static func childEnvironment() -> [String] {

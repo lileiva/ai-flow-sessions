@@ -15,6 +15,8 @@ public struct Session: Identifiable, Equatable, Sendable {
     /// When the current status began; drives the minutes counter.
     public var statusSince: Date
     public var summary: String?
+    /// You looked at it since it entered its current status (like a read email).
+    public var seen = false
 
     public init(id: String, cwd: String, tty: String, transcriptPath: String,
                 status: SessionStatus, statusSince: Date, summary: String? = nil) {
@@ -26,6 +28,9 @@ public struct Session: Identifiable, Equatable, Sendable {
         self.statusSince = statusSince
         self.summary = summary
     }
+
+    /// Blocked always needs you; a finished turn only until you've looked at it.
+    public var needsYou: Bool { status == .blocked || (status == .waiting && !seen) }
 
     public var projectName: String { URL(fileURLWithPath: cwd).lastPathComponent }
 

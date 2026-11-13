@@ -41,6 +41,20 @@ struct MainView: View {
 
     private func item(id: String) -> ListItem? { items.first { $0.id == id } }
 
+    /// Looking at a session counts as "read", like opening an email.
+    private func markSelectedSeen() {
+        guard NSApp.isActive, let s = selected?.session, s.status == .waiting, !s.seen else { return }
+        model.markSeen(s.id)
+    }
+
+    /// ⌘J: the top session that needs you (the list is already ordered by urgency).
+    private func selectNextNeedingYou() {
+        if let next = items.first(where: { $0.session?.needsYou == true && $0.id != selection })
+            ?? items.first(where: { $0.session?.needsYou == true }) {
+            selection = next.id
+        }
+    }
+
     private func openHere(_ s: Session) {
         selection = "host:" + host.start(cwd: s.cwd, resumeSessionId: s.id).id
     }
@@ -50,7 +64,9 @@ struct MainView: View {
             List(items, selection: $selection) { item in
                 Group {
                     if let s = item.session {
-                        SessionRow(session: s, now: model.now, isHosted: item.hostedId != nil)
+                        let t = item.hostedId.flatMap(host.terminal(id:))
+                        SessionRow(session: s, now: model.now, isHosted: t != nil,
+                                   onAnswer: t.map { t in { allow in t.answerPermission(allow: allow) } })
                     } else if let t = item.hostedId.flatMap(host.terminal(id:)) {
                         ShellRow()
                     }
@@ -81,7 +97,9 @@ struct MainView: View {
             if let item = selected {
                 if let t = item.hostedId.flatMap(host.terminal(id:)) {
                     VStack(spacing: 0) {
-                        HostedHeader(session: item.session, now: model.now)
+                        HostedHeader(session: item.session, now: model.now) { allow in
+                            t.answerPermission(allow: allow)
+                        }
                         Divider()
                         TerminalContainer(terminal: t).id(t.id)
                     }
@@ -113,6 +131,27 @@ struct MainView: View {
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             if selection == nil || !ids.contains(selection!) { selection = ids.first }
         }
+        .onChange(of: selection) { _, _ in markSelectedSeen() }
+        .onChange(of: model.sessions) { _, _ in markSelectedSeen() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            markSelectedSeen()
+        }
+        .background { shortcuts }
+    }
+}
+
+extension MainView {
+    /// Invisible buttons that only exist to own keyboard shortcuts.
+    @ViewBuilder var shortcuts: some View {
+        ZStack {
+            Button("") { selectNextNeedingYou() }.keyboardShortcut("j", modifiers: .command)
+            ForEach(1..<10) { n in
+                Button("") { if items.indices.contains(n - 1) { selection = items[n - 1].id } }
+                    .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
+            }
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
     }
 }
 
@@ -148,6 +187,7 @@ struct TerminalContainer: NSViewRepresentable {
 struct HostedHeader: View {
     let session: Session?
     let now: Date
+    let onAnswer: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -156,6 +196,10 @@ struct HostedHeader: View {
                 Text(s.projectName).font(.headline)
                 Text("\(s.status.label) · \(s.minutes(at: now)) min").foregroundStyle(.secondary).monospacedDigit()
                 Text(s.summary ?? "").foregroundStyle(.secondary).lineLimit(1)
+                if s.status == .blocked {
+                    Spacer()
+                    PermissionButtons(onAnswer: onAnswer)
+                }
             } else {
                 Text("Terminal").font(.headline)
                 Text("ve a tu carpeta y escribe `claude`").foregroundStyle(.secondary)
@@ -181,32 +225,57 @@ struct ShellRow: View {
     }
 }
 
+struct PermissionButtons: View {
+    let onAnswer: (Bool) -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Button("Permitir") { onAnswer(true) }.tint(.green)
+            Button("Rechazar") { onAnswer(false) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+}
+
 struct SessionRow: View {
     let session: Session
     let now: Date
     var isHosted = false
+    var onAnswer: ((Bool) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             StatusDot(status: session.status).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(session.projectName).font(.system(.body, weight: .semibold)).lineLimit(1)
+                    Text(session.projectName)
+                        .font(.system(.body, weight: session.needsYou ? .bold : .regular))
+                        .lineLimit(1)
                     if !isHosted {
                         Image(systemName: "arrow.up.forward.square").font(.caption).foregroundStyle(.tertiary)
                             .help("Corre en iTerm/Terminal")
                     }
                     Spacer()
                     Text("\(session.minutes(at: now)) min")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.caption.weight(.medium)).foregroundStyle(minutesColor).monospacedDigit()
                 }
                 Text(session.summary ?? session.status.placeholder)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if session.status == .blocked, let onAnswer {
+                    PermissionButtons(onAnswer: onAnswer).padding(.top, 2)
+                }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    /// Grey while fresh, orange after 5 min, red after 20 — only when it's waiting on you.
+    private var minutesColor: Color {
+        guard session.needsYou else { return .secondary }
+        let m = session.minutes(at: now)
+        return m < 5 ? .secondary : m < 20 ? .orange : .red
     }
 }
 

@@ -29,6 +29,12 @@ public struct SessionStore: Sendable {
         for id in ids { sessions[id] = nil }
     }
 
+    public var needsYouCount: Int { sessions.values.filter(\.needsYou).count }
+
+    public mutating func markSeen(_ id: String) {
+        sessions[id]?.seen = true
+    }
+
     public mutating func setSummary(_ summary: String, for id: String) {
         sessions[id]?.summary = summary
     }
@@ -42,6 +48,7 @@ public struct SessionStore: Sendable {
             s.status = status
             s.statusSince = e.timestamp
             s.summary = nil
+            s.seen = false
         }
         sessions[e.sessionId] = s
     }

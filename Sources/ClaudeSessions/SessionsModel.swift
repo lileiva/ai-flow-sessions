@@ -18,7 +18,13 @@ final class SessionsModel: ObservableObject {
     let eventsURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-sessions/events.jsonl")
 
-    var needsYouCount: Int { sessions.filter { $0.status != .working }.count }
+    var needsYouCount: Int { store.needsYouCount }
+
+    func markSeen(_ id: String) {
+        guard store.sessions[id]?.seen == false else { return }
+        store.markSeen(id)
+        sessions = SessionOrdering.ordered(Array(store.sessions.values))
+    }
 
     init() {
         readNewEvents(isReplay: true)
@@ -51,8 +57,21 @@ final class SessionsModel: ObservableObject {
             guard let e = HookEvent.parse(line: line) else { continue }
             store.apply(e)
         }
-        if isReplay { pruneDeadSessions() }
+        if isReplay { pruneDeadSessions(); compactIfLarge() }
         publish(notify: !isReplay)
+    }
+
+    /// Rewrites the log with only live sessions' events. A hook line appended during the
+    /// few ms of the rewrite could be lost; acceptable for a startup-only cleanup.
+    private func compactIfLarge() {
+        guard let size = try? FileManager.default.attributesOfItem(atPath: eventsURL.path)[.size] as? UInt64,
+              size > 1_000_000,
+              let text = try? String(contentsOf: eventsURL, encoding: .utf8) else { return }
+        let kept = EventLog.compact(lines: text.components(separatedBy: "\n"), keeping: Set(store.sessions.keys))
+        let out = kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")
+        guard (try? out.write(to: eventsURL, atomically: true, encoding: .utf8)) != nil else { return }
+        offset = UInt64(out.utf8.count)
+        pending = ""
     }
 
     /// Sessions killed without SessionEnd (closed tab, crash) would otherwise stay forever.

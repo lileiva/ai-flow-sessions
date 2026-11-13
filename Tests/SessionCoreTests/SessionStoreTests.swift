@@ -99,3 +99,33 @@ private func event(_ name: String, _ id: String = "s1", at ts: Double, tty: Stri
         #expect(s.minutes(at: Date(timeIntervalSince1970: 610)) == 10)
     }
 }
+
+@Suite struct SeenTests {
+    @Test func finishedSessionStartsUnseen_markSeenClearsIt() {
+        var store = SessionStore()
+        store.apply(event("Stop", at: 100))
+        #expect(store.sessions["s1"]?.seen == false)
+        store.markSeen("s1")
+        #expect(store.sessions["s1"]?.seen == true)
+    }
+
+    @Test func newStatusMakesItUnseenAgain() {
+        var store = SessionStore()
+        store.apply(event("Stop", at: 100))
+        store.markSeen("s1")
+        store.apply(event("UserPromptSubmit", at: 200))
+        store.apply(event("Stop", at: 300))
+        #expect(store.sessions["s1"]?.seen == false)
+    }
+
+    @Test func needsYouCountsBlockedAndUnseenWaitingOnly() {
+        var store = SessionStore()
+        store.apply(event("Stop", "a", at: 100, tty: "t1"))
+        store.apply(event("Stop", "b", at: 100, tty: "t2"))
+        store.apply(event("UserPromptSubmit", "c", at: 100, tty: "t3"))
+        store.apply(event("Notification", "c", at: 110, tty: "t3", notificationType: "permission_prompt"))
+        store.markSeen("b")
+        store.markSeen("c")
+        #expect(store.needsYouCount == 2) // a (unseen waiting) + c (blocked, even if seen)
+    }
+}
