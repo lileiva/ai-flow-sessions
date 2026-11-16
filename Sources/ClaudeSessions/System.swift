@@ -80,6 +80,8 @@ enum TerminalJumper {
 extension Notification.Name {
     /// Posted with the session id as `object` when the user clicks a notification.
     static let selectSession = Notification.Name("ClaudeSessions.selectSession")
+    /// Posted with the hosted terminal id as `object` on ⌘W in a focused terminal.
+    static let closeTerminal = Notification.Name("ClaudeSessions.closeTerminal")
 }
 
 enum Notifier {

@@ -28,6 +28,12 @@ final class SessionsModel: ObservableObject {
         sessions = SessionOrdering.ordered(Array(store.sessions.values))
     }
 
+    /// A terminal closed from the app: drop its session now instead of waiting for the prune tick.
+    func forget(_ id: String) {
+        store.remove(ids: [id])
+        publish(notify: false)
+    }
+
     init() {
         readNewEvents(isReplay: true)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in

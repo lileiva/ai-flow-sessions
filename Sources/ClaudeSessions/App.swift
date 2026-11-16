@@ -252,6 +252,10 @@ struct MainView: View {
                       let item = items.first(where: { $0.session?.id == id }) else { return }
                 select(item.id)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .closeTerminal)) { note in
+                guard let id = note.object as? String else { return }
+                closeTerminal(id: id)
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 markSelectedSeen()
             }
@@ -265,6 +269,31 @@ struct MainView: View {
 }
 
 extension MainView {
+    /// ⌘W: closes right away unless Claude (or another command) is in the middle of something.
+    func closeTerminal(id: String) {
+        guard let t = host.terminal(id: id) else { return }
+        let rowId = "host:" + id
+        let status = item(id: rowId)?.session?.status
+        if let warning = CloseGuard.warning(status: status, runningCommands: t.runningCommands) {
+            let alert = NSAlert()
+            alert.messageText = "¿Cerrar la terminal de \(item(id: rowId)?.session?.projectName ?? t.projectName)?"
+            alert.informativeText = warning + " Si la cierras se detendrá."
+            alert.addButton(withTitle: "Cerrar")
+            alert.addButton(withTitle: "Cancelar")
+            alert.buttons[1].keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        // Keep the user near where they were: next row, or the previous one at the end.
+        let ids = items.map(\.id)
+        if let i = ids.firstIndex(of: rowId) {
+            let rest = ids.filter { $0 != rowId }
+            selection.remove(rowId)
+            if selection.isEmpty, !rest.isEmpty { select(rest[min(i, rest.count - 1)]) }
+        }
+        if let sessionId = item(id: rowId)?.session?.id { model.forget(sessionId) }
+        host.close(t)
+    }
+
     /// Invisible buttons that only exist to own keyboard shortcuts.
     @ViewBuilder var shortcuts: some View {
         ZStack {

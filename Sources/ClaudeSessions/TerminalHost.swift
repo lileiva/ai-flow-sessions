@@ -16,6 +16,7 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
         view = DropTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
         view.processDelegate = self
+        view.hostedId = id
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
 
         // A plain interactive login shell: same PATH, aliases and tools as in iTerm.
@@ -31,6 +32,21 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
     var projectName: String { URL(fileURLWithPath: cwd).lastPathComponent }
 
     func terminate() { view.process.terminate() }
+
+    /// Hangs up everything on this terminal's tty (shell, claude and whatever they started),
+    /// like closing a tab in iTerm. A plain SIGTERM is ignored by interactive zsh.
+    func hangUp() {
+        if !tty.isEmpty { run("/usr/bin/pkill", ["-HUP", "-t", tty]) } else { terminate() }
+    }
+
+    /// Commands started directly by the shell (e.g. claude, npm), as reported by ps.
+    var runningCommands: [String] {
+        let pid = view.process.shellPid
+        guard pid > 0, let kids = run("/usr/bin/pgrep", ["-P", "\(pid)"]) else { return [] }
+        let pids = kids.split(separator: "\n").joined(separator: ",")
+        return (run("/bin/ps", ["-o", "comm=", "-p", pids]) ?? "")
+            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
 
     /// Answers Claude's permission prompt: Enter takes the highlighted default ("Yes"),
     /// Esc declines and lets you tell Claude what to do instead.
@@ -122,6 +138,13 @@ final class TerminalHost: ObservableObject {
 
     func terminal(id: String) -> HostedTerminal? { terminals.first { $0.id == id } }
 
+    /// Closes the terminal now; its row disappears without waiting for the process to die.
+    func close(_ t: HostedTerminal) {
+        t.onExit = nil
+        terminals.removeAll { $0 === t }
+        t.hangUp()
+    }
+
     var refs: [HostedRef] { terminals.map(\.ref) }
 
     /// New console tab; the user cds wherever and types `claude`. Defaults to $HOME.
@@ -133,6 +156,19 @@ final class TerminalHost: ObservableObject {
 /// Embedded terminal that accepts files dragged from Finder (or images from anywhere), like iTerm:
 /// the escaped path is typed in, so Claude Code attaches images and reads files the same way.
 final class DropTerminalView: LocalProcessTerminalView {
+    /// Which HostedTerminal this is, so ⌘W can say which one to close.
+    var hostedId = ""
+
+    /// ⌘W closes the focused terminal (not the window), like a tab in iTerm.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command, event.charactersIgnoringModifiers == "w", window?.firstResponder === self {
+            NotificationCenter.default.post(name: .closeTerminal, object: hostedId)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
