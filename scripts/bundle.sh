@@ -1,15 +1,26 @@
 #!/bin/bash
-# Builds build/Claude Sessions.app (release, ad-hoc signed). `make install` copies it to ~/Applications.
+# Builds build/AI Flow Sessions.app (release, ad-hoc signed). `make install` copies it to ~/Applications.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product ClaudeSessions
-bin=$(swift build -c release --show-bin-path)
-
-app="build/Claude Sessions.app"
+app="build/AI Flow Sessions.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/ClaudeSessions" "$app/Contents/MacOS/ClaudeSessions"
+
+# UNIVERSAL=1 builds Apple Silicon + Intel. Command Line Tools lack xcbuild, so
+# `--arch a --arch b` fails: build each triple and merge them with lipo.
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+  for arch in arm64 x86_64; do
+    swift build -c release --triple "$arch-apple-macosx14.0" --product ClaudeSessions
+  done
+  bin=$(swift build -c release --triple arm64-apple-macosx14.0 --show-bin-path)
+  binx=$(swift build -c release --triple x86_64-apple-macosx14.0 --show-bin-path)
+  lipo -create "$bin/ClaudeSessions" "$binx/ClaudeSessions" -output "$app/Contents/MacOS/ClaudeSessions"
+else
+  swift build -c release --product ClaudeSessions
+  bin=$(swift build -c release --show-bin-path)
+  cp "$bin/ClaudeSessions" "$app/Contents/MacOS/ClaudeSessions"
+fi
 # SwiftPM resource bundles (SwiftTerm) are looked up in Contents/Resources.
 for b in "$bin"/*.bundle; do [ -e "$b" ] && cp -R "$b" "$app/Contents/Resources/"; done
 
@@ -26,9 +37,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Claude Sessions</string>
-  <key>CFBundleDisplayName</key><string>Claude Sessions</string>
-  <key>CFBundleIdentifier</key><string>local.claude-sessions</string>
+  <key>CFBundleName</key><string>AI Flow Sessions</string>
+  <key>CFBundleDisplayName</key><string>AI Flow Sessions</string>
+  <key>CFBundleIdentifier</key><string>io.github.lileiva.ai-flow-sessions</string>
   <key>CFBundleExecutable</key><string>ClaudeSessions</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -46,7 +57,7 @@ PLIST
 # fall back to ad-hoc, which makes macOS ask for permissions again after each install.
 KC="$HOME/.claude-sessions/signing.keychain-db"
 ID="Claude Sessions Local Signing"
-if [ -f "$KC" ] && security find-identity -v -p codesigning "$KC" 2>/dev/null | grep -q "$ID"; then
+if [ "${ADHOC:-0}" != 1 ] && [ -f "$KC" ] && security find-identity -v -p codesigning "$KC" 2>/dev/null | grep -q "$ID"; then
   security unlock-keychain -p claude-sessions "$KC"
   codesign --force --deep --sign "$ID" "$app"
 else

@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let busy = TerminalHost.shared.busyCount
         let alert = NSAlert()
-        alert.messageText = "¿Seguro que quieres cerrar Claude Sessions?"
+        alert.messageText = "¿Seguro que quieres cerrar AI Flow Sessions?"
         alert.informativeText = busy == 0
             ? "Dejarás de ver el estado de tus sesiones."
             : (busy == 1 ? "Hay 1 terminal trabajando dentro de la app y se cerrará."
@@ -49,7 +49,7 @@ struct ClaudeSessionsApp: App {
     @ObservedObject private var host = TerminalHost.shared
 
     var body: some Scene {
-        Window("Claude Sessions", id: "main") {
+        Window("AI Flow Sessions", id: "main") {
             MainView(model: model, host: host)
                 .frame(minWidth: 720, minHeight: 420)
                 .onChange(of: model.needsYouCount, initial: true) { _, n in
@@ -68,7 +68,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Toggle("Abrir Claude Sessions al iniciar sesión", isOn: $openAtLogin)
+            Toggle("Abrir AI Flow Sessions al iniciar sesión", isOn: $openAtLogin)
                 .disabled(!Notifier.isBundled)
                 .onChange(of: openAtLogin) { _, on in
                     do {

@@ -1,5 +1,5 @@
 F := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
-APP := build/Claude Sessions.app
+APP := build/AI Flow Sessions.app
 
 test:
 	swift build --product SessionCoreTests
@@ -13,8 +13,11 @@ app:
 
 install: app
 	mkdir -p ~/Applications
-	rm -rf ~/Applications/"Claude Sessions.app"
+	rm -rf ~/Applications/"Claude Sessions.app" ~/Applications/"AI Flow Sessions.app"
 	cp -R "$(APP)" ~/Applications/
-	@echo "Instalada en ~/Applications/Claude Sessions.app"
+	@echo "Instalada en ~/Applications/AI Flow Sessions.app"
 
-.PHONY: test run app install
+dist:
+	scripts/dist.sh
+
+.PHONY: test run app install dist

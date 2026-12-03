@@ -19,7 +19,12 @@ for _ in 1 2 3 4 5 6; do
   [ -z "$pid" ] || [ "$pid" -le 1 ] && break
 done
 
-/usr/bin/jq -c --arg tty "$tty" --argjson ts "$(date +%s)" '{
+# macOS 15+ ships /usr/bin/jq; on macOS 14 fall back to Homebrew's.
+jq=/usr/bin/jq
+[ -x "$jq" ] || jq=$(command -v jq || ls /opt/homebrew/bin/jq /usr/local/bin/jq 2>/dev/null | head -1)
+[ -n "$jq" ] || exit 0
+
+"$jq" -c --arg tty "$tty" --argjson ts "$(date +%s)" '{
   event: .hook_event_name,
   session_id: .session_id,
   cwd: .cwd,
