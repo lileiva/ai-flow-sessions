@@ -9,6 +9,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the updater: it already asked, and the app must close for the swap.
     static var quitWithoutAsking = false
 
+    /// Runs before SwiftUI builds the window, so a broken saved layout is never restored.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let d = UserDefaults.standard
+        if let frames = d.stringArray(forKey: SplitState.defaultsKey), SplitState.isBroken(frames) {
+            d.removeObject(forKey: SplitState.defaultsKey)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A bare SwiftPM executable starts as a background process; make it a real Dock app.
         NSApp.setActivationPolicy(.regular)
@@ -186,7 +194,10 @@ struct MainView: View {
     }
 
     var body: some View {
-        let split = NavigationSplitView { sidebar } detail: { detail }
+        // Bounded columns: the sidebar can no longer be dragged over the whole window.
+        let split = NavigationSplitView { sidebar } detail: {
+            detail.navigationSplitViewColumnWidth(min: SplitState.minDetailWidth, ideal: 680)
+        }
             .toolbar { toolbarContent }
             .background { shortcuts }
         return withLifecycle(withEvents(split))
@@ -206,7 +217,7 @@ struct MainView: View {
         } primaryAction: { ids in
             if let s = externalSession(ids) { TerminalJumper.jump(to: s.tty) }
         }
-        .navigationSplitViewColumnWidth(min: 260, ideal: 300)
+        .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 420)
         .safeAreaInset(edge: .top) {
             VStack(spacing: 0) {
                 if let release = updater.available { updateBanner(release) }
