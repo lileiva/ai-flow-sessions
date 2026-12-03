@@ -76,6 +76,15 @@ struct ClaudeSessionsApp: App {
 }
 
 struct SettingsView: View {
+    var body: some View {
+        TabView {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+            ThemeSettings().tabItem { Label("Terminal", systemImage: "paintpalette") }
+        }
+    }
+}
+
+struct GeneralSettings: View {
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var error: String?
 

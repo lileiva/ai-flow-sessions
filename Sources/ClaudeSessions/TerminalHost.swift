@@ -172,18 +172,52 @@ final class DropTerminalView: LocalProcessTerminalView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
-        applySystemColors()
+        applyTheme()
+        // Settings writes the chosen theme to UserDefaults; every open terminal follows it live.
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.themeId != Self.chosenThemeId else { return }
+                self.applyTheme()
+            }
+        }
     }
 
-    /// Follow the system's light/dark mode. SwiftTerm turns NSColor into a fixed terminal
+    deinit { themeObserver.map(NotificationCenter.default.removeObserver) }
+
+    private var themeObserver: NSObjectProtocol?
+    private var themeId = ""
+
+    private static var chosenThemeId: String {
+        UserDefaults.standard.string(forKey: TerminalTheme.defaultsKey) ?? TerminalTheme.systemId
+    }
+
+    /// The "system" choice follows light/dark mode. SwiftTerm turns NSColor into a fixed terminal
     /// color when assigned, so the dynamic system colors must be resolved again on each change.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applySystemColors()
+        if themeId == TerminalTheme.systemId { applyTheme() }
     }
 
-    private func applySystemColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance { configureNativeColors() }
+    private func applyTheme() {
+        themeId = Self.chosenThemeId
+        // Background and text go first: SwiftTerm derives the 256-color palette from them.
+        if let t = TerminalTheme.named(themeId) {
+            nativeBackgroundColor = NSColor(t.background)
+            nativeForegroundColor = NSColor(t.foreground)
+            caretColor = NSColor(t.cursor)
+            selectedTextBackgroundColor = NSColor(t.selection)
+            installColors(t.ansi.map(TermColor.init))
+        } else {
+            themeId = TerminalTheme.systemId
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                configureNativeColors()
+                caretColor = .selectedControlColor
+                selectedTextBackgroundColor = NSColor.selectedTextBackgroundColor.usingColorSpace(.sRGB) ?? .selectedTextBackgroundColor
+            }
+            installColors(TermColor.terminalAppColors)
+        }
         needsDisplay = true
     }
 
