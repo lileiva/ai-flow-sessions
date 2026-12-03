@@ -28,6 +28,12 @@ El instalador:
 
 Las sesiones que abras **después** de instalar aparecerán en la app.
 
+### Actualizaciones
+
+Desde la versión 0.8 la app revisa GitHub al abrirse y cada 6 horas. Cuando hay una versión nueva te avisa con una notificación y un botón **Actualizar** en la barra lateral; también puedes buscarla en el menú *AI Flow Sessions → Buscar actualizaciones…*. Al actualizar, descarga la versión nueva, comprueba que sea esta misma app con una firma válida, se reemplaza y se vuelve a abrir. Las terminales abiertas se pueden retomar.
+
+Si tienes la 0.7, instala la última versión a mano una vez; desde ahí se actualiza sola.
+
 ### Desinstalar
 
 Borra `~/Applications/AI Flow Sessions.app` y la carpeta `~/.claude-sessions`. Luego quita de `~/.claude/settings.json` las entradas que apuntan a `claude-sessions-hook.sh`, o restaura el respaldo `settings.json.bak-claude-sessions-*`.
@@ -44,7 +50,8 @@ Necesitas Swift 6 (basta con Command Line Tools: `xcode-select --install`).
 make test       # tests de SessionCore
 make install    # compila y copia la app a ~/Applications
 scripts/install-hooks.sh   # registra el hook del repo en Claude Code
-make dist       # genera build/AI-Flow-Sessions.zip (universal) para publicar
+make dist       # genera build/AI-Flow-Sessions.zip (universal)
+make release NOTES="Qué cambió"   # publica la Release en GitHub; las apps instaladas la ofrecerán
 ```
 
 `scripts/setup-signing.sh` (opcional, una sola vez) crea un certificado local para que macOS no vuelva a pedir permisos tras cada compilación.

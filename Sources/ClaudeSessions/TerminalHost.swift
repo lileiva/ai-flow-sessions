@@ -172,6 +172,19 @@ final class DropTerminalView: LocalProcessTerminalView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
+        applySystemColors()
+    }
+
+    /// Follow the system's light/dark mode. SwiftTerm turns NSColor into a fixed terminal
+    /// color when assigned, so the dynamic system colors must be resolved again on each change.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applySystemColors()
+    }
+
+    private func applySystemColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { configureNativeColors() }
+        needsDisplay = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not used") }

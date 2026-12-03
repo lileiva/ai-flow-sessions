@@ -6,12 +6,15 @@ import SessionCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Captured from SwiftUI so a Dock click can bring the window back after it was closed.
     static var openMainWindow: (() -> Void)?
+    /// Set by the updater: it already asked, and the app must close for the swap.
+    static var quitWithoutAsking = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A bare SwiftPM executable starts as a background process; make it a real Dock app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         Notifier.setUp()
+        MainActor.assumeIsolated { Updater.shared.start() }
     }
 
     /// Closing the window keeps the app (and the terminals inside it) running, like Mail or Slack.
@@ -24,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if Self.quitWithoutAsking {
+            TerminalHost.shared.isTerminating = true
+            return .terminateNow
+        }
         let busy = TerminalHost.shared.busyCount
         let alert = NSAlert()
         alert.messageText = "¿Seguro que quieres cerrar AI Flow Sessions?"
@@ -57,6 +64,12 @@ struct ClaudeSessionsApp: App {
                 }
         }
         .defaultSize(width: 980, height: 600)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Buscar actualizaciones…") { Task { await Updater.shared.check(manual: true) } }
+                    .disabled(!Updater.shared.isSupported)
+            }
+        }
 
         Settings { SettingsView() }
     }
@@ -83,6 +96,7 @@ struct SettingsView: View {
                 Text("Disponible al instalar la app con `make install`.").font(.caption).foregroundStyle(.secondary)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            LabeledContent("Versión", value: Updater.shared.currentVersion)
         }
         .padding(20)
         .frame(width: 420)
@@ -92,6 +106,7 @@ struct SettingsView: View {
 struct MainView: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject var host: TerminalHost
+    @ObservedObject private var updater = Updater.shared
     /// ⌘-click several rows to see their terminals side by side.
     @State private var selection: Set<String> = []
     @State private var pinned = false
@@ -120,6 +135,20 @@ struct MainView: View {
                 Button("Descartar") { host.discardRestore() }
             }
             .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .padding(8)
+    }
+
+    private func updateBanner(_ release: LatestRelease) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Hay una versión nueva (\(release.version))").font(.callout.weight(.semibold))
+            Button(updater.installing ? "Actualizando…" : "Actualizar") { updater.confirmInstall() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(updater.installing)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,7 +199,10 @@ struct MainView: View {
         }
         .navigationSplitViewColumnWidth(min: 260, ideal: 300)
         .safeAreaInset(edge: .top) {
-            if !host.pendingRestore.isEmpty { restoreBanner }
+            VStack(spacing: 0) {
+                if let release = updater.available { updateBanner(release) }
+                if !host.pendingRestore.isEmpty { restoreBanner }
+            }
         }
         .overlay {
             if items.isEmpty {

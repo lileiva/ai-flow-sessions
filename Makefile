@@ -20,4 +20,7 @@ install: app
 dist:
 	scripts/dist.sh
 
-.PHONY: test run app install dist
+release:
+	scripts/release.sh "$(NOTES)"
+
+.PHONY: test run app install dist release
