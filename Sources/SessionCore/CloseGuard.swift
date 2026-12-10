@@ -18,4 +18,11 @@ public enum CloseGuard {
         guard let first = others.first else { return nil }
         return "Hay un comando corriendo en esta terminal (\(first))."
     }
+
+    /// One line per terminal that an update (which quits the app) would interrupt; nil when none.
+    public static func updateWarning(busy: [(name: String, reason: String)]) -> String? {
+        guard !busy.isEmpty else { return nil }
+        return (["Si actualizas ahora se detendrá:"] + busy.map { "• \($0.name): \($0.reason)" })
+            .joined(separator: "\n")
+    }
 }

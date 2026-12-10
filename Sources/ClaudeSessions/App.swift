@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if Self.quitWithoutAsking {
+            TerminalHost.shared.saveNow()
             TerminalHost.shared.isTerminating = true
             return .terminateNow
         }
@@ -52,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep "Cancelar" safe: Esc cancels, Enter closes.
         alert.buttons[1].keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        TerminalHost.shared.saveNow()
         TerminalHost.shared.isTerminating = true
         return .terminateNow
     }
@@ -302,7 +304,11 @@ struct MainView: View {
             }
             .onChange(of: selection) { _, _ in markSelectedSeen() }
             .onChange(of: model.sessions) { _, _ in markSelectedSeen() }
-            .onChange(of: items) { _, items in host.saveRestorable(SessionList.restorable(items)) }
+            .onChange(of: items) { _, _ in host.saveNow() }
+            // `claude agents` started in a terminal doesn't change the list; check every 10 s.
+            .onChange(of: model.now) { _, now in
+                if Int(now.timeIntervalSince1970) % 10 == 0 { host.saveNow() }
+            }
     }
 
     private func withLifecycle(_ content: some View) -> some View {
@@ -319,7 +325,21 @@ struct MainView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 markSelectedSeen()
             }
-            .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
+            .onAppear {
+                AppDelegate.openMainWindow = { openWindow(id: "main") }
+                host.workInProgress = { [model, host] in
+                    SessionList.items(sessions: model.sessions, hosted: host.refs).compactMap { item in
+                        guard let t = item.hostedId.flatMap(host.terminal(id:)),
+                              let reason = CloseGuard.warning(status: item.session?.status,
+                                                              runningCommands: t.runningCommands) else { return nil }
+                        return (item.session.map { model.info(for: $0).title } ?? t.projectName, reason)
+                    }
+                }
+                // Reads the model each time: a captured `items` would be frozen at this moment.
+                host.snapshotRestorable = { [model, host] in
+                    Self.restorableNow(items: SessionList.items(sessions: model.sessions, hosted: host.refs), host: host)
+                }
+            }
             .sheet(isPresented: $showSearch) {
                 SearchView { r in
                     select("host:" + host.start(cwd: r.cwd, resumeSessionId: r.id).id)
@@ -352,6 +372,17 @@ extension MainView {
         }
         if let sessionId = item(id: rowId)?.session?.id { model.forget(sessionId) }
         host.close(t)
+    }
+
+    /// Sessions plus terminals showing Claude's agent view, which has no session of its own.
+    static func restorableNow(items: [ListItem], host: TerminalHost) -> [Restorable] {
+        var commands: [String: String] = [:], cwds: [String: String] = [:]
+        for item in items where item.session == nil {
+            guard let id = item.hostedId, let t = host.terminal(id: id) else { continue }
+            cwds[id] = t.cwd
+            commands[id] = t.agentViewCommand
+        }
+        return SessionList.restorable(items, commands: commands, cwds: cwds)
     }
 
     /// Asks for a new name; an empty one goes back to Claude's /rename title or the folder.

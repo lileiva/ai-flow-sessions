@@ -20,3 +20,16 @@ import Testing
         #expect(w?.contains("npm") == true)
     }
 }
+
+@Suite struct UpdateGuardTests {
+    @Test func listsEachTerminalThatWouldBeInterrupted() {
+        #expect(CloseGuard.updateWarning(busy: []) == nil)
+        let text = CloseGuard.updateWarning(busy: [("web", "Claude está trabajando en esta terminal."),
+                                                   ("api", "Hay un comando corriendo en esta terminal (npm).")])
+        #expect(text == """
+        Si actualizas ahora se detendrá:
+        • web: Claude está trabajando en esta terminal.
+        • api: Hay un comando corriendo en esta terminal (npm).
+        """)
+    }
+}

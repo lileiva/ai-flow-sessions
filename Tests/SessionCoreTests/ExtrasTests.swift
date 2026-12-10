@@ -58,4 +58,39 @@ import Testing
                                       hosted: [HostedRef(id: "h1", tty: "t1"), HostedRef(id: "h2", tty: "")])
         #expect(SessionList.restorable(items) == [Restorable(sessionId: "abc", cwd: "/p")])
     }
+
+    @Test func agentViewTerminalsComeBackWithTheirCommand() {
+        let items = SessionList.items(sessions: [], hosted: [HostedRef(id: "h1", tty: "t1"), HostedRef(id: "h2", tty: "t2")])
+        let list = SessionList.restorable(items, commands: ["h1": "claude agents"], cwds: ["h1": "/p", "h2": "/q"])
+        #expect(list == [Restorable(command: "claude agents", cwd: "/p")])
+        #expect(list.first?.shellCommand == "claude agents")
+        #expect(Restorable(sessionId: "abc", cwd: "/p").shellCommand == "claude --resume abc")
+    }
+
+    @Test func oldRestoreFilesStillLoad() throws {
+        let json = #"[{"cwd":"/p","sessionId":"abc"}]"#
+        let list = try JSONDecoder().decode([Restorable].self, from: Data(json.utf8))
+        #expect(list == [Restorable(sessionId: "abc", cwd: "/p")])
+    }
+}
+
+@Suite struct ClaudeCommandTests {
+    @Test func agentViewIsRestorableWithItsOptions() {
+        #expect(ClaudeCommand.restorable(psArgs: "/Users/me/.local/bin/claude agents") == "claude agents")
+        #expect(ClaudeCommand.restorable(psArgs: "claude agents --cwd /Users/me/plugins/ai-flow")
+                == "claude agents '--cwd' '/Users/me/plugins/ai-flow'")
+    }
+
+    @Test func attachKeepsTheWholeNameAsOneArgument() {
+        #expect(ClaudeCommand.restorable(psArgs: "claude attach icm-architect ai-flow comparison")
+                == "claude attach 'icm-architect ai-flow comparison'")
+        #expect(ClaudeCommand.restorable(psArgs: "claude attach it's") == #"claude attach 'it'\''s'"#)
+    }
+
+    @Test func otherCommandsAreNotRestorable() {
+        #expect(ClaudeCommand.restorable(psArgs: "claude") == nil)
+        #expect(ClaudeCommand.restorable(psArgs: "claude --resume abc") == nil)
+        #expect(ClaudeCommand.restorable(psArgs: "npm run agents") == nil)
+        #expect(ClaudeCommand.restorable(psArgs: "claude attach") == nil)
+    }
 }

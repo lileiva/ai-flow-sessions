@@ -31,18 +31,55 @@ public enum SessionList {
     }
 }
 
-/// A session that was running inside the app and can be reopened with `claude --resume`.
+/// A terminal that was open inside the app and comes back on the next launch: a Claude session
+/// (`claude --resume`) or Claude's agent view (`claude agents`, `claude attach …`), whose
+/// background agents keep running while the app is closed.
 public struct Restorable: Codable, Equatable, Sendable {
-    public let sessionId: String
+    public let sessionId: String?
+    public let command: String?
     public let cwd: String
-    public init(sessionId: String, cwd: String) { self.sessionId = sessionId; self.cwd = cwd }
+
+    public init(sessionId: String, cwd: String) { (self.sessionId, self.command, self.cwd) = (sessionId, nil, cwd) }
+    public init(command: String, cwd: String) { (self.sessionId, self.command, self.cwd) = (nil, command, cwd) }
+
+    /// What the restored terminal runs before dropping back to the shell.
+    public var shellCommand: String? { command ?? sessionId.map { "claude --resume \($0)" } }
 }
 
 extension SessionList {
-    public static func restorable(_ items: [ListItem]) -> [Restorable] {
+    /// `commands` and `cwds` are keyed by hosted terminal id: the agent-view command each
+    /// terminal without a session is running, and the folder it was opened in.
+    public static func restorable(_ items: [ListItem], commands: [String: String] = [:],
+                                  cwds: [String: String] = [:]) -> [Restorable] {
         items.compactMap { item in
-            guard item.hostedId != nil, let s = item.session else { return nil }
-            return Restorable(sessionId: s.id, cwd: s.cwd)
+            guard let hosted = item.hostedId else { return nil }
+            if let s = item.session { return Restorable(sessionId: s.id, cwd: s.cwd) }
+            guard let command = commands[hosted], let cwd = cwds[hosted] else { return nil }
+            return Restorable(command: command, cwd: cwd)
         }
+    }
+}
+
+public enum ClaudeCommand {
+    /// The shell line that reopens Claude's agent view, from a process's `ps -o args=` text;
+    /// nil for anything else (a plain `claude` is already restored through its session).
+    public static func restorable(psArgs: String) -> String? {
+        let words = psArgs.split(separator: " ").map(String.init)
+        guard let i = words.firstIndex(where: { ($0 as NSString).lastPathComponent == "claude" }),
+              i + 1 < words.count else { return nil }
+        let rest = Array(words[(i + 2)...])
+        switch words[i + 1] {
+        case "agents":
+            return (["claude agents"] + rest.map(quote)).joined(separator: " ")
+        case "attach" where !rest.isEmpty:
+            // Takes a single id or name; ps has dropped the quotes around a name with spaces.
+            return "claude attach " + quote(rest.joined(separator: " "))
+        default:
+            return nil
+        }
+    }
+
+    private static func quote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 }

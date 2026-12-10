@@ -65,8 +65,22 @@ final class Updater: ObservableObject {
             + "La app se cerrará y volverá a abrir sola. Las terminales abiertas se podrán retomar."
         a.addButton(withTitle: "Actualizar")
         a.addButton(withTitle: "Más tarde")
-        guard a.runModal() == .alertFirstButtonReturn else { return }
+        guard a.runModal() == .alertFirstButtonReturn, confirmInterruptingWork() else { return }
         Task { await install(release) }
+    }
+
+    /// Updating quits the app, which stops what runs in its terminals. Claude idle is resumed
+    /// afterwards, so only real work in progress asks; "Esperar" is the default.
+    private func confirmInterruptingWork() -> Bool {
+        guard let busy = TerminalHost.shared.workInProgress?(),
+              let warning = CloseGuard.updateWarning(busy: busy) else { return true }
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "Hay trabajo en curso"
+        a.informativeText = warning + "\n\nPuedes esperar a que termine y actualizar después desde el aviso o el menú."
+        a.addButton(withTitle: "Esperar")
+        a.addButton(withTitle: "Actualizar igual")
+        return a.runModal() == .alertSecondButtonReturn
     }
 
     private func install(_ release: LatestRelease) async {

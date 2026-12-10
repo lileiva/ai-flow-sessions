@@ -11,7 +11,8 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var tty = ""
     var onExit: ((HostedTerminal) -> Void)?
 
-    init(cwd: String, resumeSessionId: String?) {
+    /// `command` (e.g. "claude --resume <id>" or "claude agents") runs first, then the shell.
+    init(cwd: String, command: String?) {
         self.cwd = cwd
         view = DropTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
@@ -20,8 +21,8 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
 
         // A plain interactive login shell: same PATH, aliases and tools as in iTerm.
-        // Resuming runs claude first and drops back to the shell when it exits.
-        let args = resumeSessionId.map { ["-l", "-c", "claude --resume \($0); exec zsh -l"] } ?? ["-l"]
+        // A restored terminal runs its command first and drops back to the shell when it exits.
+        let args = command.map { ["-l", "-c", "\($0); exec zsh -l"] } ?? ["-l"]
         view.startProcess(executable: "/bin/zsh", args: args,
                           environment: Self.childEnvironment(), execName: "-zsh", currentDirectory: cwd)
         tty = Self.tty(of: view.process.shellPid)
@@ -37,6 +38,15 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
     /// like closing a tab in iTerm. A plain SIGTERM is ignored by interactive zsh.
     func hangUp() {
         if !tty.isEmpty { run("/usr/bin/pkill", ["-HUP", "-t", tty]) } else { terminate() }
+    }
+
+    /// `claude agents` / `claude attach …` running in this terminal, ready to rerun on restore.
+    var agentViewCommand: String? {
+        let pid = view.process.shellPid
+        guard pid > 0, let kids = run("/usr/bin/pgrep", ["-P", "\(pid)"]) else { return nil }
+        let pids = kids.split(separator: "\n").joined(separator: ",")
+        return (run("/bin/ps", ["-o", "args=", "-p", pids]) ?? "")
+            .split(separator: "\n").lazy.compactMap { ClaudeCommand.restorable(psArgs: String($0)) }.first
     }
 
     /// Commands started directly by the shell (e.g. claude, npm), as reported by ps.
@@ -112,6 +122,15 @@ final class TerminalHost: ObservableObject {
         }
     }
 
+    /// Set by the main view: what each terminal would lose if the app quit now (name, reason).
+    var workInProgress: (() -> [(name: String, reason: String)])?
+
+    /// Set by the main view: builds the current restore list (needs the sessions it shows).
+    var snapshotRestorable: (() -> [Restorable])?
+
+    /// Saves the restore list now; called on changes, every few seconds and right before quitting.
+    func saveNow() { snapshotRestorable.map { saveRestorable($0()) } }
+
     /// Called whenever the list changes; keeps the file current even if the app crashes.
     func saveRestorable(_ list: [Restorable]) {
         guard !isTerminating, pendingRestore.isEmpty else { return }
@@ -121,7 +140,7 @@ final class TerminalHost: ObservableObject {
     func restoreAll() -> HostedTerminal? {
         let list = pendingRestore
         pendingRestore = []
-        return list.map { start(cwd: $0.cwd, resumeSessionId: $0.sessionId) }.last
+        return list.map { start(cwd: $0.cwd, command: $0.shellCommand) }.last
     }
 
     func discardRestore() {
@@ -139,7 +158,12 @@ final class TerminalHost: ObservableObject {
 
     @discardableResult
     func start(cwd: String, resumeSessionId: String? = nil) -> HostedTerminal {
-        let t = HostedTerminal(cwd: cwd, resumeSessionId: resumeSessionId)
+        start(cwd: cwd, command: resumeSessionId.map { "claude --resume \($0)" })
+    }
+
+    @discardableResult
+    func start(cwd: String, command: String?) -> HostedTerminal {
+        let t = HostedTerminal(cwd: cwd, command: command)
         t.onExit = { [weak self] t in self?.terminals.removeAll { $0 === t } }
         terminals.append(t)
         return t
