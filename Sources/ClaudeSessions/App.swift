@@ -132,7 +132,11 @@ struct MainView: View {
     @State private var showSearch = false
     @Environment(\.openWindow) private var openWindow
 
-    private var items: [ListItem] { SessionList.items(sessions: model.sessions, hosted: host.refs) }
+    /// Alphabetical by the name shown; terminals without a Claude session go last.
+    private var items: [ListItem] {
+        SessionList.items(sessions: SessionOrdering.byName(model.sessions) { model.info(for: $0).title },
+                          hosted: host.refs)
+    }
     /// Selected rows in list order.
     private var selectedItems: [ListItem] { items.filter { selection.contains($0.id) } }
     /// The single selected row, when only one is selected.
@@ -183,7 +187,7 @@ struct MainView: View {
         }
     }
 
-    /// ⌘J: the top session that needs you (the list is already ordered by urgency).
+    /// ⌘J: the next session that needs you, top to bottom.
     private func selectNextNeedingYou() {
         if let next = items.first(where: { $0.session?.needsYou == true && !selection.contains($0.id) })
             ?? items.first(where: { $0.session?.needsYou == true }) {
@@ -576,6 +580,11 @@ func contextTint(_ percent: Int) -> Color {
     percent < 60 ? .secondary : percent < 80 ? .orange : .red
 }
 
+/// Every sidebar row has the same height, so the list doesn't shift as rows change.
+enum RowLayout {
+    static let height: CGFloat = 58
+}
+
 struct ShellRow: View {
     var body: some View {
         HStack(spacing: 10) {
@@ -586,7 +595,7 @@ struct ShellRow: View {
             }
             Spacer()
         }
-        .padding(.vertical, 4)
+        .frame(height: RowLayout.height)
     }
 }
 
@@ -610,10 +619,12 @@ struct SessionRow: View {
     var git: GitStatus? = nil
     var onAnswer: ((Bool) -> Void)?
 
+    /// Always three lines (name, summary, details) at a fixed height; a permission
+    /// request swaps the details line for its buttons instead of adding a fourth.
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             StatusDot(status: session.status).padding(.top, 5)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(info.title)
                         .font(.system(.body, weight: session.needsYou ? .bold : .regular))
@@ -630,22 +641,31 @@ struct SessionRow: View {
                 Text(session.summary ?? session.status.placeholder)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                if info.hasCustomTitle {
-                    Label(info.path, systemImage: "folder")
-                        .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                }
-                if let git {
-                    Label(git.label, systemImage: "arrow.triangle.branch")
-                        .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                }
-                SessionMeta(info: info)
+                    .lineLimit(1)
+                    .help(session.summary ?? "")
                 if session.status == .blocked, let onAnswer {
-                    PermissionButtons(onAnswer: onAnswer).padding(.top, 2)
+                    PermissionButtons(onAnswer: onAnswer)
+                } else {
+                    details
                 }
             }
         }
-        .padding(.vertical, 4)
+        .frame(height: RowLayout.height)
+    }
+
+    private var details: some View {
+        HStack(spacing: 8) {
+            SessionMeta(info: info).fixedSize()
+            if let git {
+                Label(git.label, systemImage: "arrow.triangle.branch").lineLimit(1)
+            }
+            if info.hasCustomTitle {
+                Label(info.path, systemImage: "folder").lineLimit(1)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.tertiary)
+        .labelStyle(CompactLabel())
     }
 
     /// Grey while fresh, orange after 5 min, red after 20 — only when it's waiting on you.
@@ -738,4 +758,11 @@ extension SessionStatus {
     }
 
     var placeholder: String { self == .working ? "Trabajando…" : "Generando resumen…" }
+}
+
+/// Icon and text closer together than the default Label, for dense caption lines.
+struct CompactLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
 }

@@ -3,32 +3,26 @@ import Testing
 @testable import SessionCore
 
 @Suite struct OrderingTests {
-    func s(_ id: String, _ status: SessionStatus, since: Double) -> Session {
+    func s(_ id: String, _ status: SessionStatus) -> Session {
         Session(id: id, cwd: "/\(id)", tty: id, transcriptPath: "", status: status,
-                statusSince: Date(timeIntervalSince1970: since))
+                statusSince: Date(timeIntervalSince1970: 0))
     }
 
-    @Test func blockedThenWaitingThenWorking() {
-        let input = [s("w", .working, since: 0), s("y", .waiting, since: 0), s("r", .blocked, since: 50)]
-        #expect(SessionOrdering.ordered(input).map(\.id) == ["r", "y", "w"])
+    @Test func sortsByNameOnlyIgnoringStatus() {
+        let input = [s("w", .working), s("y", .waiting), s("r", .blocked)]
+        let names = ["w": "web", "y": "API pagos", "r": "zeta"]
+        #expect(SessionOrdering.byName(input, title: { names[$0.id]! }).map(\.id) == ["y", "w", "r"])
     }
 
-    @Test func longestWaitingFirstWithinGroup() {
-        let input = [s("new", .waiting, since: 300), s("old", .waiting, since: 100), s("mid", .waiting, since: 200)]
-        #expect(SessionOrdering.ordered(input).map(\.id) == ["old", "mid", "new"])
+    @Test func namesCompareLikeFinder() {
+        let input = [s("b", .waiting), s("a", .waiting), s("c", .waiting), s("d", .waiting)]
+        let names = ["a": "proyecto 10", "b": "proyecto 2", "c": "Árbol", "d": "abeja"]
+        #expect(SessionOrdering.byName(input, title: { names[$0.id]! }).map(\.id) == ["d", "c", "b", "a"])
     }
-}
 
-@Suite struct SeenOrderingTests {
-    @Test func seenWaitingDropsBelowUnseenWaiting() {
-        var seenOld = Session(id: "seen", cwd: "/a", tty: "a", transcriptPath: "", status: .waiting,
-                              statusSince: Date(timeIntervalSince1970: 0))
-        seenOld.seen = true
-        let unseenNew = Session(id: "unseen", cwd: "/b", tty: "b", transcriptPath: "", status: .waiting,
-                                statusSince: Date(timeIntervalSince1970: 500))
-        let working = Session(id: "work", cwd: "/c", tty: "c", transcriptPath: "", status: .working,
-                              statusSince: Date(timeIntervalSince1970: 0))
-        #expect(SessionOrdering.ordered([working, seenOld, unseenNew]).map(\.id) == ["unseen", "seen", "work"])
+    @Test func sameNameKeepsAStableOrder() {
+        let input = [s("2", .working), s("1", .waiting)]
+        #expect(SessionOrdering.byName(input, title: { _ in "x" }).map(\.id) == ["1", "2"])
     }
 }
 

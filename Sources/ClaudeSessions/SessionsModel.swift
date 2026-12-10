@@ -29,7 +29,7 @@ final class SessionsModel: ObservableObject {
     func markSeen(_ id: String) {
         guard store.sessions[id]?.seen == false else { return }
         store.markSeen(id)
-        sessions = SessionOrdering.ordered(Array(store.sessions.values))
+        sessions = store.sessions.values.sorted { $0.id < $1.id }
     }
 
     /// A terminal closed from the app: drop its session now instead of waiting for the prune tick.
@@ -99,7 +99,7 @@ final class SessionsModel: ObservableObject {
     }
 
     private func publish(notify: Bool) {
-        sessions = SessionOrdering.ordered(Array(store.sessions.values))
+        sessions = store.sessions.values.sorted { $0.id < $1.id }
         refreshGit()
         refreshStats()
         for s in sessions where s.status != .working && s.summary == nil {
@@ -127,7 +127,7 @@ final class SessionsModel: ObservableObject {
                 // Drop stale results if the session moved on meanwhile.
                 guard let summary, self.store.sessions[s.id]?.statusSince == since else { return }
                 self.store.setSummary(summary, for: s.id)
-                self.sessions = SessionOrdering.ordered(Array(self.store.sessions.values))
+                self.sessions = self.store.sessions.values.sorted { $0.id < $1.id }
             }
         }
     }
