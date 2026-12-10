@@ -97,6 +97,7 @@ struct SettingsView: View {
 struct GeneralSettings: View {
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var error: String?
+    @AppStorage(SessionsModel.notifyOnFinishKey) private var notifyOnFinish = true
 
     var body: some View {
         Form {
@@ -115,6 +116,9 @@ struct GeneralSettings: View {
                 Text("Disponible al instalar la app con `make install`.").font(.caption).foregroundStyle(.secondary)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            Toggle("Avisar cuando una sesión termine", isOn: $notifyOnFinish)
+            Text("Si estás en otra app y Claude trabajó más de \(Int(FinishNotice.minimumWork)) s. Los avisos de permiso siguen activos.")
+                .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Versión", value: Updater.shared.currentVersion)
         }
         .padding(20)
@@ -132,10 +136,34 @@ struct MainView: View {
     @State private var showSearch = false
     @Environment(\.openWindow) private var openWindow
 
-    /// Alphabetical by the name shown; terminals without a Claude session go last.
-    private var items: [ListItem] {
-        SessionList.items(sessions: SessionOrdering.byName(model.sessions) { model.info(for: $0).title },
-                          hosted: host.refs)
+    /// Every row in the order shown, section by section (⌘1–9 count down this list).
+    private var items: [ListItem] { groups.flatMap(\.items) }
+
+    /// Sections by the folder holding each project, rows alphabetical by the name shown;
+    /// terminals without a Claude session get their own section at the end.
+    private var groups: [SidebarGroup] {
+        let all = SessionList.items(sessions: SessionOrdering.byName(model.sessions) { model.info(for: $0).title },
+                                    hosted: host.refs)
+        let home = NSHomeDirectory()
+        let byKey = Dictionary(grouping: all.filter { $0.session != nil }) {
+            SessionGroups.key(cwd: $0.session!.cwd, home: home)
+        }
+        var result = SessionGroups.sortedKeys(byKey.keys).map { SidebarGroup(id: $0, title: $0, items: byKey[$0]!) }
+        let shells = all.filter { $0.session == nil }
+        if !shells.isEmpty { result.append(SidebarGroup(id: SidebarGroup.shellsId, title: "Terminales", items: shells)) }
+        return result
+    }
+
+    @AppStorage("collapsedGroups") private var collapsedRaw = ""
+
+    private func isExpanded(_ id: String) -> Binding<Bool> {
+        Binding {
+            !collapsedRaw.split(separator: "\n").contains(Substring(id))
+        } set: { open in
+            var set = Set(collapsedRaw.split(separator: "\n").map(String.init))
+            if open { set.remove(id) } else { set.insert(id) }
+            collapsedRaw = set.sorted().joined(separator: "\n")
+        }
     }
     /// Selected rows in list order.
     private var selectedItems: [ListItem] { items.filter { selection.contains($0.id) } }
@@ -210,8 +238,14 @@ struct MainView: View {
     }
 
     private var sidebar: some View {
-        List(items, selection: $selection) { item in
-            row(for: item).tag(item.id)
+        List(selection: $selection) {
+            ForEach(groups) { group in
+                Section(isExpanded: isExpanded(group.id)) {
+                    ForEach(group.items) { item in row(for: item).tag(item.id) }
+                } header: {
+                    Text(group.title)
+                }
+            }
         }
         // Native double-click/right-click handling; a TapGesture(count: 2) on rows
         // makes List wait for a second click and swallows/delays selection.
@@ -765,4 +799,13 @@ struct CompactLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 3) { configuration.icon; configuration.title }
     }
+}
+
+/// One collapsible sidebar section.
+struct SidebarGroup: Identifiable {
+    /// Can't collide with a folder label, which never starts with a control character.
+    static let shellsId = "\u{1}terminals"
+    let id: String
+    let title: String
+    let items: [ListItem]
 }

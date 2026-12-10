@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SessionCore
 
@@ -19,6 +20,12 @@ final class SessionsModel: ObservableObject {
     private var ticks = 0
     private var summarizing: Set<String> = []
     private var notifiedBlocked: Set<String> = []
+    /// Status each session had at the last publish, to spot "working → waiting".
+    private var lastStatus: [String: (status: SessionStatus, since: Date)] = [:]
+
+    /// Settings → General: notify when a session finishes its turn (on unless turned off).
+    static let notifyOnFinishKey = "notifyOnFinish"
+    private var notifyOnFinish: Bool { UserDefaults.standard.object(forKey: Self.notifyOnFinishKey) as? Bool ?? true }
     private var timer: Timer?
 
     let eventsURL = FileManager.default.homeDirectoryForCurrentUser
@@ -114,6 +121,17 @@ final class SessionsModel: ObservableObject {
             }
         }
         notifiedBlocked = blocked
+        if notify {
+            for s in sessions {
+                guard let prev = lastStatus[s.id],
+                      FinishNotice.shouldNotify(from: prev.status, since: prev.since, to: s.status, at: s.statusSince,
+                                                enabled: notifyOnFinish, appActive: NSApp.isActive) else { continue }
+                Notifier.post(title: "\(info(for: s).title) terminó",
+                              body: Transcript.lastTurns(path: s.transcriptPath, limit: 1).first?.text ?? "",
+                              sessionId: s.id)
+            }
+        }
+        lastStatus = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, ($0.status, $0.statusSince)) })
     }
 
     private func summarize(_ s: Session) {
