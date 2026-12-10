@@ -7,7 +7,7 @@ struct SearchResult: Identifiable {
     let date: Date
     let snippet: String?
 
-    var projectName: String { URL(fileURLWithPath: cwd).lastPathComponent }
+    var projectName: String { PathLabel.short(cwd, home: NSHomeDirectory()) }
 }
 
 enum ConversationSearch {

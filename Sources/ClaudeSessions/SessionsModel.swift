@@ -8,6 +8,10 @@ final class SessionsModel: ObservableObject {
     @Published private(set) var now = Date()
     /// Git branch/diff per working directory, refreshed in the background.
     @Published private(set) var git: [String: GitStatus] = [:]
+    /// Model, effort and context use per session id, read from each transcript.
+    @Published private(set) var stats: [String: TranscriptStats] = [:]
+    @Published private(set) var names = SessionNames(url: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude-sessions/names.json"))
 
     private var store = SessionStore()
     private var offset: UInt64 = 0
@@ -47,6 +51,7 @@ final class SessionsModel: ObservableObject {
         ticks += 1
         if ticks % 10 == 0 { pruneDeadSessions() }
         if ticks % 15 == 1 { refreshGit() }
+        if ticks % 3 == 0 { refreshStats() }
     }
 
     private func readNewEvents(isReplay: Bool) {
@@ -96,13 +101,14 @@ final class SessionsModel: ObservableObject {
     private func publish(notify: Bool) {
         sessions = SessionOrdering.ordered(Array(store.sessions.values))
         refreshGit()
+        refreshStats()
         for s in sessions where s.status != .working && s.summary == nil {
             summarize(s)
         }
         let blocked = Set(sessions.filter { $0.status == .blocked }.map(\.id))
         if notify {
             for s in sessions where s.status == .blocked && !notifiedBlocked.contains(s.id) {
-                Notifier.post(title: "\(s.projectName) necesita permiso",
+                Notifier.post(title: "\(info(for: s).title) necesita permiso",
                               body: Transcript.lastTurns(path: s.transcriptPath, limit: 1).first?.text ?? "",
                               sessionId: s.id)
             }
@@ -140,7 +146,48 @@ final class SessionsModel: ObservableObject {
         }
     }
 
+    private func refreshStats() {
+        let paths = sessions.map { ($0.id, $0.transcriptPath) }
+        Task.detached {
+            var result: [String: TranscriptStats] = [:]
+            for (id, path) in paths { result[id] = Transcript.stats(path: path) }
+            let snapshot = result
+            await MainActor.run { if self.stats != snapshot { self.stats = snapshot } }
+        }
+    }
+
+    /// Windows set in ~/.claude/settings.json (modelSettings.<id>.autoCompactWindow).
+    private lazy var configuredWindows: [String: Int] = {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
+        return (try? Data(contentsOf: url)).map(ContextWindow.configured(fromSettings:)) ?? [:]
+    }()
+
+    func info(for s: Session) -> SessionInfo {
+        let st = stats[s.id]
+        let path = PathLabel.short(s.cwd, home: NSHomeDirectory())
+        var percent: Int?
+        if let model = st?.model, let used = st?.contextTokens {
+            percent = ContextWindow.percent(used: used, window: ContextWindow.size(model: model, configured: configuredWindows, used: used))
+        }
+        return SessionInfo(title: names.name(for: s.id) ?? st?.customTitle ?? path, path: path,
+                           model: st?.model.map(ModelName.display), effort: st?.effort, contextPercent: percent)
+    }
+
+    func rename(_ id: String, to name: String) { names.set(name, for: id) }
+
     func history(for s: Session, limit: Int) -> [Turn] {
         Transcript.lastTurns(path: s.transcriptPath, limit: limit)
     }
+}
+
+/// What a row or header shows about a session beyond its status.
+struct SessionInfo: Equatable {
+    /// Your name for it, Claude's /rename title, or the folder with its parent.
+    let title: String
+    let path: String
+    let model: String?
+    let effort: String?
+    let contextPercent: Int?
+
+    var hasCustomTitle: Bool { title != path }
 }

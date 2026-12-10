@@ -214,6 +214,9 @@ struct MainView: View {
                 Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
                 Button("Abrir aquí") { openHere(s) }
             }
+            if ids.count == 1, let s = ids.first.flatMap(item(id:))?.session {
+                Button("Renombrar…") { rename(s) }
+            }
         } primaryAction: { ids in
             if let s = externalSession(ids) { TerminalJumper.jump(to: s.tty) }
         }
@@ -236,7 +239,7 @@ struct MainView: View {
     @ViewBuilder private func row(for item: ListItem) -> some View {
         let t = item.hostedId.flatMap(host.terminal(id:))
         if let s = item.session {
-            SessionRow(session: s, now: model.now, isHosted: t != nil, git: model.git[s.cwd],
+            SessionRow(session: s, info: model.info(for: s), now: model.now, isHosted: t != nil, git: model.git[s.cwd],
                        onAnswer: t.map { t in { allow in t.answerPermission(allow: allow) } })
         } else if t != nil {
             ShellRow()
@@ -250,15 +253,20 @@ struct MainView: View {
 
     @ViewBuilder private var detail: some View {
         if selection.count > 1 {
-            MultiPane(items: Array(selectedItems.prefix(4)), host: host, now: model.now) { s in openHere(s) }
+            MultiPane(items: Array(selectedItems.prefix(4)), host: host, now: model.now,
+                      info: model.info(for:), rename: rename) { s in openHere(s) }
         } else if let item = selected, let t = item.hostedId.flatMap(host.terminal(id:)) {
             VStack(spacing: 0) {
-                HostedHeader(session: item.session, now: model.now) { allow in t.answerPermission(allow: allow) }
+                HostedHeader(session: item.session, info: item.session.map(model.info(for:)), now: model.now,
+                             onAnswer: { allow in t.answerPermission(allow: allow) },
+                             onCompact: { t.runCommand("/compact") },
+                             onRename: item.session.map { s in { rename(s) } })
                 Divider()
                 TerminalContainer(terminal: t).id(t.id)
             }
         } else if let s = selected?.session {
-            SessionDetail(session: s, now: model.now, history: model.history(for: s, limit: 10)) { openHere(s) }
+            SessionDetail(session: s, info: model.info(for: s), now: model.now,
+                          history: model.history(for: s, limit: 10), rename: { rename(s) }) { openHere(s) }
         } else {
             Text("Elige una sesión o crea una con ＋").foregroundStyle(.secondary)
         }
@@ -328,7 +336,7 @@ extension MainView {
         let status = item(id: rowId)?.session?.status
         if let warning = CloseGuard.warning(status: status, runningCommands: t.runningCommands) {
             let alert = NSAlert()
-            alert.messageText = "¿Cerrar la terminal de \(item(id: rowId)?.session?.projectName ?? t.projectName)?"
+            alert.messageText = "¿Cerrar la terminal de \(item(id: rowId)?.session.map { model.info(for: $0).title } ?? t.projectName)?"
             alert.informativeText = warning + " Si la cierras se detendrá."
             alert.addButton(withTitle: "Cerrar")
             alert.addButton(withTitle: "Cancelar")
@@ -344,6 +352,23 @@ extension MainView {
         }
         if let sessionId = item(id: rowId)?.session?.id { model.forget(sessionId) }
         host.close(t)
+    }
+
+    /// Asks for a new name; an empty one goes back to Claude's /rename title or the folder.
+    func rename(_ s: Session) {
+        let info = model.info(for: s)
+        let alert = NSAlert()
+        alert.messageText = "Renombrar sesión"
+        alert.informativeText = "Déjalo vacío para volver a \(info.path)."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = info.hasCustomTitle ? info.title : ""
+        field.placeholderString = info.path
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Guardar")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.rename(s.id, to: field.stringValue)
     }
 
     /// Invisible buttons that only exist to own keyboard shortcuts.
@@ -365,6 +390,8 @@ struct MultiPane: View {
     let items: [ListItem]
     let host: TerminalHost
     let now: Date
+    let info: (Session) -> SessionInfo
+    let rename: (Session) -> Void
     let openHere: (Session) -> Void
 
     var body: some View {
@@ -381,14 +408,17 @@ struct MultiPane: View {
     @ViewBuilder private func pane(_ item: ListItem) -> some View {
         if let t = item.hostedId.flatMap(host.terminal(id:)) {
             VStack(spacing: 0) {
-                HostedHeader(session: item.session, now: now) { allow in t.answerPermission(allow: allow) }
+                HostedHeader(session: item.session, info: item.session.map(info), now: now,
+                             onAnswer: { allow in t.answerPermission(allow: allow) },
+                             onCompact: { t.runCommand("/compact") },
+                             onRename: item.session.map { s in { rename(s) } })
                 Divider()
                 TerminalContainer(terminal: t, autoFocus: false).id(t.id)
             }
         } else if let s = item.session {
             // iTerm/Terminal sessions can't be embedded; offer to bring them in.
             VStack(spacing: 10) {
-                HostedHeader(session: s, now: now)
+                HostedHeader(session: s, info: info(s), now: now, onRename: { rename(s) })
                 Spacer()
                 Text("Corre en iTerm/Terminal").foregroundStyle(.secondary)
                 HStack {
@@ -434,30 +464,85 @@ struct TerminalContainer: NSViewRepresentable {
 
 struct HostedHeader: View {
     let session: Session?
+    var info: SessionInfo? = nil
     let now: Date
     /// nil for sessions outside the app: we can't type into their terminal.
     var onAnswer: ((Bool) -> Void)? = nil
+    var onCompact: (() -> Void)? = nil
+    var onRename: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
             if let s = session {
                 StatusDot(status: s.status)
-                Text(s.projectName).font(.headline)
+                Text(info?.title ?? s.projectName).font(.headline).lineLimit(1)
+                    .help(info?.path ?? s.cwd)
                 Text("\(s.status.label) · \(s.minutes(at: now)) min").foregroundStyle(.secondary).monospacedDigit()
-                Text(s.summary ?? "").foregroundStyle(.secondary).lineLimit(1)
-                if s.status == .blocked, let onAnswer {
-                    Spacer()
-                    PermissionButtons(onAnswer: onAnswer)
+                    .fixedSize()
+                if let info { SessionMeta(info: info).fixedSize() }
+                Text(s.summary ?? "").foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+                Spacer(minLength: 8)
+                if s.status == .blocked, let onAnswer { PermissionButtons(onAnswer: onAnswer) }
+                if let onCompact {
+                    Button(action: onCompact) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                        .help("Compactar la conversación (/compact). Libera contexto; disponible cuando Claude espera.")
+                        .disabled(s.status != .waiting)
+                }
+                if let onRename {
+                    Button(action: onRename) { Image(systemName: "pencil") }.help("Renombrar sesión")
                 }
             } else {
                 Text("Terminal").font(.headline)
                 Text("ve a tu carpeta y escribe `claude`").foregroundStyle(.secondary)
+                Spacer()
             }
-            Spacer()
         }
+        .buttonStyle(.borderless)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
+}
+
+/// "Opus 5.5 · high  ◔ 34%": model, effort and how full the context is.
+struct SessionMeta: View {
+    let info: SessionInfo
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let model = info.model {
+                Text(info.effort.map { "\(model) · \($0)" } ?? model)
+            }
+            if let p = info.contextPercent { ContextGauge(percent: p) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+}
+
+struct ContextGauge: View {
+    let percent: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ZStack {
+                Circle().stroke(.quaternary, lineWidth: 2)
+                Circle().trim(from: 0, to: CGFloat(percent) / 100)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 10, height: 10)
+            Text("\(percent)%").monospacedDigit().foregroundStyle(tint)
+        }
+        .help("Contexto usado: \(percent)%. Con ⤡ en el encabezado puedes compactar.")
+    }
+
+    private var tint: Color { contextTint(percent) }
+}
+
+/// Color of the context gauge as the window fills up.
+func contextTint(_ percent: Int) -> Color {
+    percent < 60 ? .secondary : percent < 80 ? .orange : .red
 }
 
 struct ShellRow: View {
@@ -488,6 +573,7 @@ struct PermissionButtons: View {
 
 struct SessionRow: View {
     let session: Session
+    let info: SessionInfo
     let now: Date
     var isHosted = false
     var git: GitStatus? = nil
@@ -498,9 +584,10 @@ struct SessionRow: View {
             StatusDot(status: session.status).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(session.projectName)
+                    Text(info.title)
                         .font(.system(.body, weight: session.needsYou ? .bold : .regular))
                         .lineLimit(1)
+                        .help(session.cwd)
                     if !isHosted {
                         Image(systemName: "arrow.up.forward.square").font(.caption).foregroundStyle(.tertiary)
                             .help("Corre en iTerm/Terminal")
@@ -513,10 +600,15 @@ struct SessionRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if info.hasCustomTitle {
+                    Label(info.path, systemImage: "folder")
+                        .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                }
                 if let git {
                     Label(git.label, systemImage: "arrow.triangle.branch")
                         .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
                 }
+                SessionMeta(info: info)
                 if session.status == .blocked, let onAnswer {
                     PermissionButtons(onAnswer: onAnswer).padding(.top, 2)
                 }
@@ -535,18 +627,22 @@ struct SessionRow: View {
 
 struct SessionDetail: View {
     let session: Session
+    let info: SessionInfo
     let now: Date
     let history: [Turn]
+    let rename: () -> Void
     let openHere: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 StatusDot(status: session.status)
-                Text(session.projectName).font(.title2.weight(.semibold))
+                Text(info.title).font(.title2.weight(.semibold))
                 Text("\(session.status.label) · \(session.minutes(at: now)) min")
                     .foregroundStyle(.secondary).monospacedDigit()
+                SessionMeta(info: info)
                 Spacer()
+                Button(action: rename) { Image(systemName: "pencil") }.help("Renombrar sesión")
                 Button {
                     TerminalJumper.jump(to: session.tty)
                 } label: {

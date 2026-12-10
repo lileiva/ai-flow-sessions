@@ -54,6 +54,15 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
         view.send(data: ArraySlice(Array((allow ? "\r" : "\u{1b}").utf8)))
     }
 
+    /// Types a slash command into Claude's prompt (e.g. "/compact"). Enter goes a moment later:
+    /// text and Enter arriving together look like a paste, which Claude doesn't submit.
+    func runCommand(_ command: String) {
+        view.send(txt: command)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [view] in
+            view.send(data: ArraySlice(Array("\r".utf8)))
+        }
+    }
+
     /// If the app was launched from inside a Claude session it inherits CLAUDECODE & co;
     /// passing those on makes the embedded claude believe it is nested.
     private static func childEnvironment() -> [String] {
