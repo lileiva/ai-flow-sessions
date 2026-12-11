@@ -16,11 +16,15 @@ func run(_ path: String, _ args: [String], stdin: String? = nil, env: [String: S
     p.standardError = FileHandle.nullDevice
     let input = Pipe()
     p.standardInput = input
+    // Not waitUntilExit(): it spins the run loop while waiting, so a call made during a
+    // SwiftUI update (e.g. an onChange) re-entered SwiftUI and crashed the app (v0.13–v0.15).
+    let exited = DispatchSemaphore(value: 0)
+    p.terminationHandler = { _ in exited.signal() }
     do { try p.run() } catch { return nil }
     if let stdin { input.fileHandleForWriting.write(Data(stdin.utf8)) }
     try? input.fileHandleForWriting.close()
     let data = out.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    exited.wait()
     guard p.terminationStatus == 0 else { return nil }
     return String(decoding: data, as: UTF8.self)
 }
