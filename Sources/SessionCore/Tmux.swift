@@ -36,11 +36,21 @@ public enum Tmux {
     /// Creates the session or, if it is still alive, attaches to it (`-A`); the command only
     /// runs when it is created.
     public static func newSessionArgs(config: String, session: String, cwd: String, command: String?) -> [String] {
-        let shell = command.map { ["/bin/zsh", "-l", "-c", "\($0); exec zsh -l"] } ?? ["/bin/zsh", "-l"]
-        return ["-L", socket, "-f", config, "new-session", "-A", "-s", session, "-c", cwd, "--"] + shell
+        ["-L", socket, "-f", config, "new-session", "-A", "-s", session, "-c", cwd, "--", "/bin/zsh"]
+            + shellArgs(command: command)
     }
 
-    /// The app's sessions from `tmux ls -F '#{session_name}\t…'`.
+    /// zsh's arguments for a terminal: a login shell, as in iTerm. A command (e.g. "claude
+    /// --resume …") runs first in an interactive one (`-i`), so ~/.zshrc and the PATH it sets
+    /// load before it; then the terminal drops back to the shell.
+    public static func shellArgs(command: String?) -> [String] {
+        command.map { ["-l", "-i", "-c", "\($0); exec zsh -l"] } ?? ["-l"]
+    }
+
+    /// Only the name: without a UTF-8 locale tmux prints a tab in -F as "_", gluing fields.
+    public static let listSessionsArgs = ["list-sessions", "-F", "#{session_name}"]
+
+    /// The app's sessions from `tmux list-sessions` (anything after a tab is ignored).
     public static func parseSessions(_ out: String) -> [String] {
         out.split(separator: "\n").compactMap { line in
             let name = String(line.split(separator: "\t", maxSplits: 1).first ?? "")

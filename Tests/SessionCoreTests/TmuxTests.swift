@@ -14,7 +14,20 @@ import Testing
         #expect(args == ["-L", "ai-flow-sessions", "-f", "/c.conf", "new-session", "-A", "-s", "afs-1",
                          "-c", "/p", "--", "/bin/zsh", "-l"])
         let resume = Tmux.newSessionArgs(config: "/c.conf", session: "afs-1", cwd: "/p", command: "claude --resume x")
-        #expect(resume.suffix(4) == ["/bin/zsh", "-l", "-c", "claude --resume x; exec zsh -l"])
+        #expect(resume.suffix(5) == ["/bin/zsh", "-l", "-i", "-c", "claude --resume x; exec zsh -l"])
+    }
+
+    /// `claude` often lives in a PATH entry only ~/.zshrc adds (e.g. ~/.local/bin), and a
+    /// non-interactive `zsh -l -c` never reads it: "command not found: claude".
+    @Test func resumeCommandRunsInAnInteractiveShellSoZshrcLoads() {
+        #expect(Tmux.shellArgs(command: "claude --resume x") == ["-l", "-i", "-c", "claude --resume x; exec zsh -l"])
+        #expect(Tmux.shellArgs(command: nil) == ["-l"])
+    }
+
+    /// Without a UTF-8 locale (app opened from Finder) tmux prints a tab in -F as "_", so a
+    /// second field would glue onto the name and a ghost "afs-…_/path" session got created.
+    @Test func listSessionsAsksOnlyForTheName() {
+        #expect(Tmux.listSessionsArgs == ["list-sessions", "-F", "#{session_name}"])
     }
 
     @Test func configStaysOutOfTheWay() {

@@ -30,7 +30,7 @@ enum TmuxHost {
 
     /// The app's sessions still alive (none if the server isn't running).
     static func liveSessions() -> [String] {
-        Tmux.parseSessions(run(["list-sessions", "-F", "#{session_name}\t#{pane_current_path}"]) ?? "")
+        Tmux.parseSessions(run(Tmux.listSessionsArgs) ?? "")
     }
 
     /// One `#{…}` value of the session's pane, e.g. pane_tty or pane_current_path.

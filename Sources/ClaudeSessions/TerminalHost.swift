@@ -44,8 +44,7 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
         } else {
             // A plain interactive login shell: same PATH, aliases and tools as in iTerm.
             // A restored terminal runs its command first and drops back to the shell when it exits.
-            let args = command.map { ["-l", "-c", "\($0); exec zsh -l"] } ?? ["-l"]
-            view.startProcess(executable: "/bin/zsh", args: args,
+            view.startProcess(executable: "/bin/zsh", args: Tmux.shellArgs(command: command),
                               environment: Self.childEnvironment(), execName: "-zsh", currentDirectory: cwd)
             shellPid = view.process.shellPid
             tty = Self.tty(of: shellPid)
