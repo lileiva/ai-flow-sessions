@@ -8,6 +8,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var openMainWindow: (() -> Void)?
     /// Set by the updater: it already asked, and the app must close for the swap.
     static var quitWithoutAsking = false
+    /// Set by the main view: closes the terminal selected in the sidebar; false if there is none.
+    @MainActor static var closeSelectedTerminal: (() -> Bool)?
+    /// The sessions window, recorded by the view inside it.
+    @MainActor static weak var mainWindow: NSWindow?
+    private var keyMonitor: Any?
 
     /// Runs before SwiftUI builds the window, so a broken saved layout is never restored.
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -23,6 +28,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Notifier.setUp()
         MainActor.assumeIsolated { Updater.shared.start() }
+        // ⌘W with the sidebar focused would reach the menu and close the window. A focused
+        // terminal handles ⌘W itself; anywhere else in the main window it closes the selected one.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods == .command, event.charactersIgnoringModifiers == "w" else { return event }
+            let window = event.window
+            let handled = MainActor.assumeIsolated {
+                guard let window, window === Self.mainWindow,
+                      !(window.firstResponder is DropTerminalView) else { return false }
+                return Self.closeSelectedTerminal?() == true
+            }
+            return handled ? nil : event
+        }
     }
 
     /// Closing the window keeps the app (and the terminals inside it) running, like Mail or Slack.
@@ -234,6 +252,7 @@ struct MainView: View {
         }
             .toolbar { toolbarContent }
             .background { shortcuts }
+            .background(WindowReader { AppDelegate.mainWindow = $0 })
         return withLifecycle(withEvents(split))
     }
 
@@ -365,6 +384,11 @@ struct MainView: View {
             }
             .onAppear {
                 AppDelegate.openMainWindow = { openWindow(id: "main") }
+                AppDelegate.closeSelectedTerminal = { [self] in
+                    guard let hostedId = selected?.hostedId else { return false }
+                    closeTerminal(id: hostedId)
+                    return true
+                }
                 host.workInProgress = { [model, host] in
                     SessionList.items(sessions: model.sessions, hosted: host.refs).compactMap { item in
                         guard let t = item.hostedId.flatMap(host.terminal(id:)),
@@ -808,4 +832,19 @@ struct SidebarGroup: Identifiable {
     let id: String
     let title: String
     let items: [ListItem]
+}
+
+/// Reports the NSWindow a SwiftUI view ends up in.
+struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView { Reader(onWindow: onWindow) }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class Reader: NSView {
+        let onWindow: (NSWindow?) -> Void
+        init(onWindow: @escaping (NSWindow?) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) not used") }
+        override func viewDidMoveToWindow() { onWindow(window) }
+    }
 }
