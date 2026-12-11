@@ -38,9 +38,15 @@ public struct Restorable: Codable, Equatable, Sendable {
     public let sessionId: String?
     public let command: String?
     public let cwd: String
+    /// The tmux session it ran in, if any: reattached when still alive, else rerun.
+    public let tmuxSession: String?
 
-    public init(sessionId: String, cwd: String) { (self.sessionId, self.command, self.cwd) = (sessionId, nil, cwd) }
-    public init(command: String, cwd: String) { (self.sessionId, self.command, self.cwd) = (nil, command, cwd) }
+    public init(sessionId: String, cwd: String, tmuxSession: String? = nil) {
+        (self.sessionId, self.command, self.cwd, self.tmuxSession) = (sessionId, nil, cwd, tmuxSession)
+    }
+    public init(command: String, cwd: String, tmuxSession: String? = nil) {
+        (self.sessionId, self.command, self.cwd, self.tmuxSession) = (nil, command, cwd, tmuxSession)
+    }
 
     /// What the restored terminal runs before dropping back to the shell.
     public var shellCommand: String? { command ?? sessionId.map { "claude --resume \($0)" } }
@@ -49,13 +55,15 @@ public struct Restorable: Codable, Equatable, Sendable {
 extension SessionList {
     /// `commands` and `cwds` are keyed by hosted terminal id: the agent-view command each
     /// terminal without a session is running, and the folder it was opened in.
+    /// `tmuxBacked`: hosted ids whose terminal runs inside the app's tmux server.
     public static func restorable(_ items: [ListItem], commands: [String: String] = [:],
-                                  cwds: [String: String] = [:]) -> [Restorable] {
+                                  cwds: [String: String] = [:], tmuxBacked: Set<String> = []) -> [Restorable] {
         items.compactMap { item in
             guard let hosted = item.hostedId else { return nil }
-            if let s = item.session { return Restorable(sessionId: s.id, cwd: s.cwd) }
+            let tmux = tmuxBacked.contains(hosted) ? Tmux.sessionName(hostedId: hosted) : nil
+            if let s = item.session { return Restorable(sessionId: s.id, cwd: s.cwd, tmuxSession: tmux) }
             guard let command = commands[hosted], let cwd = cwds[hosted] else { return nil }
-            return Restorable(command: command, cwd: cwd)
+            return Restorable(command: command, cwd: cwd, tmuxSession: tmux)
         }
     }
 }

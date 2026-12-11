@@ -58,10 +58,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             TerminalHost.shared.isTerminating = true
             return .terminateNow
         }
-        let busy = TerminalHost.shared.busyCount
+        let host = TerminalHost.shared
+        let busy = host.allPersistent ? 0 : host.busyCount
         let alert = NSAlert()
         alert.messageText = "¿Seguro que quieres cerrar AI Flow Sessions?"
-        alert.informativeText = busy == 0
+        alert.informativeText = host.allPersistent && !host.terminals.isEmpty
+            ? "Las terminales seguirán corriendo en segundo plano y volverán al abrir la app."
+            : busy == 0
             ? "Dejarás de ver el estado de tus sesiones."
             : (busy == 1 ? "Hay 1 terminal trabajando dentro de la app y se cerrará."
                          : "Hay \(busy) terminales trabajando dentro de la app y se cerrarán.")
@@ -116,6 +119,7 @@ struct GeneralSettings: View {
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var error: String?
     @AppStorage(SessionsModel.notifyOnFinishKey) private var notifyOnFinish = true
+    @AppStorage(TmuxHost.defaultsKey) private var useTmux = true
 
     var body: some View {
         Form {
@@ -134,6 +138,12 @@ struct GeneralSettings: View {
                 Text("Disponible al instalar la app con `make install`.").font(.caption).foregroundStyle(.secondary)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            Toggle("Mantener las terminales vivas al cerrar o actualizar la app", isOn: $useTmux)
+                .disabled(TmuxHost.path == nil)
+            Text(TmuxHost.path == nil
+                 ? "Necesita tmux: instálalo con `brew install tmux` y vuelve a abrir la app."
+                 : "Usa tmux por debajo. Aplica a las terminales nuevas; Claude sigue trabajando aunque cierres la app.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("Avisar cuando una sesión termine", isOn: $notifyOnFinish)
             Text("Si estás en otra app y Claude trabajó más de \(Int(FinishNotice.minimumWork)) s. Los avisos de permiso siguen activos.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -444,7 +454,7 @@ extension MainView {
             cwds[id] = t.cwd
             commands[id] = t.agentViewCommand
         }
-        return SessionList.restorable(items, commands: commands, cwds: cwds)
+        return SessionList.restorable(items, commands: commands, cwds: cwds, tmuxBacked: host.tmuxBacked)
     }
 
     /// Asks for a new name; an empty one goes back to Claude's /rename title or the folder.

@@ -5,27 +5,65 @@ import SessionCore
 /// A claude process running in a terminal embedded in the app.
 @MainActor
 final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
-    let id = UUID().uuidString
+    let id: String
     let cwd: String
     let view: DropTerminalView
+    /// Set when the terminal runs inside the app's tmux server and outlives the app.
+    let tmuxSession: String?
     private(set) var tty = ""
+    /// The shell the user types into: the pane's shell under tmux, else the one we started.
+    private(set) var shellPid: pid_t = 0
     var onExit: ((HostedTerminal) -> Void)?
+    /// Called once the tmux pane's tty is known, so the list can match it to its session.
+    var onResolved: (() -> Void)?
 
     /// `command` (e.g. "claude --resume <id>" or "claude agents") runs first, then the shell.
-    init(cwd: String, command: String?) {
+    /// With `tmux`, an existing session of that name is reattached and `command` is ignored.
+    init(cwd: String, command: String?, id: String = UUID().uuidString, tmux: Bool = false) {
+        self.id = id
         self.cwd = cwd
+        tmuxSession = tmux ? Tmux.sessionName(hostedId: id) : nil
         view = DropTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         super.init()
         view.processDelegate = self
         view.hostedId = id
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
 
-        // A plain interactive login shell: same PATH, aliases and tools as in iTerm.
-        // A restored terminal runs its command first and drops back to the shell when it exits.
-        let args = command.map { ["-l", "-c", "\($0); exec zsh -l"] } ?? ["-l"]
-        view.startProcess(executable: "/bin/zsh", args: args,
-                          environment: Self.childEnvironment(), execName: "-zsh", currentDirectory: cwd)
-        tty = Self.tty(of: view.process.shellPid)
+        if let session = tmuxSession, let tmuxPath = TmuxHost.path {
+            // Reattaching: show the scrollback again, pushed above the screen tmux will redraw.
+            if let history = TmuxHost.history(of: session), !history.isEmpty {
+                let rows = view.getTerminal().rows
+                view.feed(text: history.replacingOccurrences(of: "\n", with: "\r\n")
+                          + String(repeating: "\r\n", count: rows))
+            }
+            view.startProcess(executable: tmuxPath,
+                              args: ["-u"] + Tmux.newSessionArgs(config: TmuxHost.configPath, session: session,
+                                                                 cwd: cwd, command: command),
+                              environment: Self.childEnvironment(), execName: "tmux", currentDirectory: cwd)
+            resolvePane(session, attempt: 0)
+        } else {
+            // A plain interactive login shell: same PATH, aliases and tools as in iTerm.
+            // A restored terminal runs its command first and drops back to the shell when it exits.
+            let args = command.map { ["-l", "-c", "\($0); exec zsh -l"] } ?? ["-l"]
+            view.startProcess(executable: "/bin/zsh", args: args,
+                              environment: Self.childEnvironment(), execName: "-zsh", currentDirectory: cwd)
+            shellPid = view.process.shellPid
+            tty = Self.tty(of: shellPid)
+        }
+    }
+
+    /// Claude reports the pane's tty, not the tmux client's; ask tmux once the session exists.
+    private func resolvePane(_ session: String, attempt: Int) {
+        if let info = TmuxHost.value("#{pane_tty} #{pane_pid}", of: session)?.split(separator: " "),
+           info.count == 2, let pid = pid_t(info[1]) {
+            tty = (String(info[0]) as NSString).lastPathComponent
+            shellPid = pid
+            onResolved?()
+        } else if attempt < 25 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.resolvePane(session, attempt: attempt + 1)
+            }
+        }
     }
 
     var ref: HostedRef { HostedRef(id: id, tty: tty) }
@@ -36,13 +74,15 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
 
     /// Hangs up everything on this terminal's tty (shell, claude and whatever they started),
     /// like closing a tab in iTerm. A plain SIGTERM is ignored by interactive zsh.
+    /// Under tmux the session is ended, which hangs up its pane the same way.
     func hangUp() {
+        if let tmuxSession { TmuxHost.kill(tmuxSession); return }
         if !tty.isEmpty { run("/usr/bin/pkill", ["-HUP", "-t", tty]) } else { terminate() }
     }
 
     /// `claude agents` / `claude attach …` running in this terminal, ready to rerun on restore.
     var agentViewCommand: String? {
-        let pid = view.process.shellPid
+        let pid = shellPid
         guard pid > 0, let kids = run("/usr/bin/pgrep", ["-P", "\(pid)"]) else { return nil }
         let pids = kids.split(separator: "\n").joined(separator: ",")
         return (run("/bin/ps", ["-o", "args=", "-p", pids]) ?? "")
@@ -51,7 +91,7 @@ final class HostedTerminal: NSObject, LocalProcessTerminalViewDelegate {
 
     /// Commands started directly by the shell (e.g. claude, npm), as reported by ps.
     var runningCommands: [String] {
-        let pid = view.process.shellPid
+        let pid = shellPid
         guard pid > 0, let kids = run("/usr/bin/pgrep", ["-P", "\(pid)"]) else { return [] }
         let pids = kids.split(separator: "\n").joined(separator: ",")
         return (run("/bin/ps", ["-o", "comm=", "-p", pids]) ?? "")
@@ -116,11 +156,26 @@ final class TerminalHost: ObservableObject {
         .appendingPathComponent(".claude-sessions/hosted.json")
 
     private init() {
-        if let data = try? Data(contentsOf: restoreURL),
-           let list = try? JSONDecoder().decode([Restorable].self, from: data) {
-            pendingRestore = list
+        let saved = (try? Data(contentsOf: restoreURL))
+            .flatMap { try? JSONDecoder().decode([Restorable].self, from: $0) } ?? []
+        guard TmuxHost.enabled else { pendingRestore = saved; return }
+        // Terminals that lived on in tmux come straight back; only the others need "Retomar".
+        let plan = RestorePlan.make(saved: saved, live: TmuxHost.liveSessions())
+        pendingRestore = plan.pending
+        for session in plan.attach {
+            guard let id = Tmux.hostedId(session: session) else { continue }
+            let cwd = saved.first { $0.tmuxSession == session }?.cwd
+                ?? TmuxHost.value("#{pane_current_path}", of: session)
+                ?? FileManager.default.homeDirectoryForCurrentUser.path
+            add(HostedTerminal(cwd: cwd, command: nil, id: id, tmux: true))
         }
     }
+
+    /// Every open terminal lives in tmux: quitting or updating interrupts nothing.
+    var allPersistent: Bool { terminals.allSatisfy { $0.tmuxSession != nil } }
+
+    /// Hosted ids of the terminals running inside tmux.
+    var tmuxBacked: Set<String> { Set(terminals.filter { $0.tmuxSession != nil }.map(\.id)) }
 
     /// Set by the main view: what each terminal would lose if the app quit now (name, reason).
     var workInProgress: (() -> [(name: String, reason: String)])?
@@ -151,7 +206,7 @@ final class TerminalHost: ObservableObject {
     /// Terminals still running something (claude or a command) besides the bare shell.
     var busyCount: Int {
         terminals.filter { t in
-            let pid = t.view.process.shellPid
+            let pid = t.shellPid
             return pid > 0 && run("/usr/bin/pgrep", ["-P", "\(pid)"]) != nil
         }.count
     }
@@ -163,8 +218,14 @@ final class TerminalHost: ObservableObject {
 
     @discardableResult
     func start(cwd: String, command: String?) -> HostedTerminal {
-        let t = HostedTerminal(cwd: cwd, command: command)
+        add(HostedTerminal(cwd: cwd, command: command, tmux: TmuxHost.enabled))
+    }
+
+    @discardableResult
+    private func add(_ t: HostedTerminal) -> HostedTerminal {
         t.onExit = { [weak self] t in self?.terminals.removeAll { $0 === t } }
+        // The tmux pane's tty arrives a moment later; republish so its row finds its session.
+        t.onResolved = { [weak self] in self?.objectWillChange.send() }
         terminals.append(t)
         return t
     }

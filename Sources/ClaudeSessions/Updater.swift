@@ -83,7 +83,8 @@ final class Updater: ObservableObject {
     /// Updating quits the app, which stops what runs in its terminals. Claude idle is resumed
     /// afterwards, so only real work in progress asks; "Esperar" is the default.
     private func confirmInterruptingWork() -> Bool {
-        guard let busy = TerminalHost.shared.workInProgress?(),
+        guard !TerminalHost.shared.allPersistent,
+              let busy = TerminalHost.shared.workInProgress?(),
               let warning = CloseGuard.updateWarning(busy: busy) else { return true }
         let a = NSAlert()
         a.alertStyle = .warning
