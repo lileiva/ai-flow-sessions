@@ -38,8 +38,9 @@ final class Updater: ObservableObject {
         var req = URLRequest(url: feed ?? LatestRelease.apiURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("ai-flow-sessions-updater", forHTTPHeaderField: "User-Agent")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let latest = LatestRelease.parse(data) else {
+        var latest = (try? await URLSession.shared.data(for: req)).flatMap { LatestRelease.parse($0.0) }
+        if latest == nil, feed == nil { latest = await latestFromWeb() }
+        guard let latest else {
             if manual { alert("No pude revisar si hay actualizaciones", "Revisa tu conexión e inténtalo de nuevo.") }
             return
         }
@@ -55,6 +56,16 @@ final class Updater: ObservableObject {
                           body: "Ábrela y pulsa Actualizar para instalarla.", sessionId: "")
         }
         if manual { confirmInstall() }
+    }
+
+    /// Fallback when the API refuses (rate limit): follow the web redirect to the newest tag.
+    private func latestFromWeb() async -> LatestRelease? {
+        var req = URLRequest(url: LatestRelease.webURL)
+        req.httpMethod = "HEAD"
+        req.setValue("ai-flow-sessions-updater", forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200, let url = response.url else { return nil }
+        return LatestRelease.fromTagPage(url)
     }
 
     func confirmInstall() {

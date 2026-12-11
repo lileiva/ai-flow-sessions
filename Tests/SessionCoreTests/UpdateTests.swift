@@ -31,3 +31,18 @@ import Testing
         #expect(!LatestRelease.isNewer("basura", than: "0.8"))
     }
 }
+
+@Suite struct LatestReleaseFallbackTests {
+    @Test func readsTheVersionFromTheLatestReleaseRedirect() {
+        let r = LatestRelease.fromTagPage(URL(string: "https://github.com/lileiva/ai-flow-sessions/releases/tag/v0.16")!)
+        #expect(r?.version == "0.16")
+        #expect(r?.zipURL.absoluteString
+                == "https://github.com/lileiva/ai-flow-sessions/releases/download/v0.16/AI-Flow-Sessions.zip")
+        #expect(r?.notes == "")
+    }
+
+    @Test func notARedirectToATagIsNothing() {
+        #expect(LatestRelease.fromTagPage(URL(string: "https://github.com/lileiva/ai-flow-sessions/releases")!) == nil)
+        #expect(LatestRelease.fromTagPage(URL(string: "https://github.com/login")!) == nil)
+    }
+}

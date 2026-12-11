@@ -19,6 +19,20 @@ public struct LatestRelease: Equatable, Sendable {
         return LatestRelease(version: version, zipURL: zip.browser_download_url, notes: r.body ?? "")
     }
 
+    /// The web page that redirects to the newest release's tag page. Unlike the API it has no
+    /// 60-requests-an-hour limit per IP, which an office network can run out of.
+    public static let webURL = URL(string: "https://github.com/lileiva/ai-flow-sessions/releases/latest")!
+
+    /// Builds the release from where `webURL` redirects (".../releases/tag/v0.16"); no notes.
+    public static func fromTagPage(_ url: URL) -> LatestRelease? {
+        let parts = url.pathComponents
+        guard parts.count >= 2, parts[parts.count - 2] == "tag" else { return nil }
+        let tag = parts[parts.count - 1]
+        let base = url.deletingLastPathComponent().deletingLastPathComponent()
+        let zip = base.appendingPathComponent("download").appendingPathComponent(tag).appendingPathComponent(assetName)
+        return LatestRelease(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, zipURL: zip, notes: "")
+    }
+
     /// Compares dotted versions part by part as numbers ("0.10" is newer than "0.9");
     /// missing parts count as 0. A version that is not numeric is never newer.
     public static func isNewer(_ remote: String, than local: String) -> Bool {
