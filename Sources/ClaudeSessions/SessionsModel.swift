@@ -35,7 +35,7 @@ final class SessionsModel: ObservableObject {
         .appendingPathComponent(".claude-sessions/events.jsonl")
 
     var needsYouCount: Int {
-        let hidden = registry.superseded(in: sessions)
+        let hidden = registry.hidden(in: sessions)
         return sessions.filter { $0.needsYou && !hidden.contains($0.id) }.count
     }
 
@@ -47,7 +47,12 @@ final class SessionsModel: ObservableObject {
     private func refreshRegistry() {
         Task.detached {
             let snapshot = Self.loadRegistry()
-            await MainActor.run { if self.registry != snapshot { self.registry = snapshot } }
+            await MainActor.run {
+                if self.registry != snapshot { self.registry = snapshot }
+                let before = self.store.sessions
+                self.store.settle(snapshot.parkedIdle)
+                if self.store.sessions != before { self.publish(notify: false) }
+            }
         }
     }
 
@@ -116,8 +121,9 @@ final class SessionsModel: ObservableObject {
 
     /// Sessions killed without SessionEnd (closed tab, crash) would otherwise stay forever.
     private func pruneDeadSessions() {
+        guard let alive = TerminalJumper.ttysRunningClaude() else { return }
         let dead = store.sessions.values
-            .filter { !$0.tty.isEmpty && !TerminalJumper.ttyRunsClaude($0.tty) }
+            .filter { !$0.tty.isEmpty && !alive.contains($0.tty) }
             .map(\.id)
         guard !dead.isEmpty else { return }
         store.remove(ids: dead)

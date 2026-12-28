@@ -286,6 +286,9 @@ struct MainView: View {
             if ids.count == 1, let s = ids.first.flatMap(item(id:))?.session {
                 Button("Renombrar…") { rename(s) }
             }
+            if ids.count == 1, let item = ids.first.flatMap(item(id:)), item.jobId != nil {
+                Button("Detener sesión") { stopBackground(item) }
+            }
         } primaryAction: { ids in
             guard let item = externalItem(ids), let s = item.session else { return }
             if let tty = item.tabTty { TerminalJumper.jump(to: tty) } else { openHere(s) }
@@ -336,7 +339,8 @@ struct MainView: View {
             }
         } else if let item = selected, let s = item.session {
             SessionDetail(session: s, tabTty: item.tabTty, isBackground: item.jobId != nil, info: model.info(for: s), now: model.now,
-                          history: model.history(for: s, limit: 10), rename: { rename(s) }) { openHere(s) }
+                          history: model.history(for: s, limit: 10), rename: { rename(s) },
+                          stop: item.jobId == nil ? nil : { stopBackground(item) }) { openHere(s) }
         } else {
             Text("Elige una sesión o crea una con ＋").foregroundStyle(.secondary)
         }
@@ -396,6 +400,10 @@ struct MainView: View {
             .onAppear {
                 AppDelegate.openMainWindow = { openWindow(id: "main") }
                 AppDelegate.closeSelectedTerminal = { [self] in
+                    if let item = selected, item.hostedId == nil, item.jobId != nil {
+                        stopBackground(item)
+                        return true
+                    }
                     guard let hostedId = selected?.hostedId else { return false }
                     closeTerminal(id: hostedId)
                     return true
@@ -446,6 +454,28 @@ extension MainView {
         }
         if let closed = item(id: rowId), closed.jobId == nil, let s = closed.session { model.forget(s.id) }
         host.close(t)
+    }
+
+    /// Ends a background session (a fork). Asks first only when it would interrupt something.
+    func stopBackground(_ item: ListItem) {
+        guard let job = item.jobId, let s = item.session else { return }
+        let title = model.info(for: s).title
+        if s.status != .waiting {
+            let alert = NSAlert()
+            alert.messageText = "¿Detener \(title)?"
+            alert.informativeText = "Claude está en medio de una tarea y se detendrá. La conversación se conserva."
+            alert.addButton(withTitle: "Detener")
+            alert.addButton(withTitle: "Cancelar")
+            alert.buttons[1].keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        Task {
+            if await BackgroundAgent.stop(job) { model.forget(s.id); return }
+            let alert = NSAlert()
+            alert.messageText = "No pude detener \(title)"
+            alert.informativeText = "Prueba en una terminal: claude stop \(job)"
+            alert.runModal()
+        }
     }
 
     /// Sessions plus terminals showing Claude's agent view, which has no session of its own.
@@ -757,6 +787,8 @@ struct SessionDetail: View {
     let now: Date
     let history: [Turn]
     let rename: () -> Void
+    /// Only for background sessions; the others end in their own tab.
+    let stop: (() -> Void)?
     let openHere: () -> Void
 
     var body: some View {
@@ -769,6 +801,10 @@ struct SessionDetail: View {
                 SessionMeta(info: info)
                 Spacer()
                 Button(action: rename) { Image(systemName: "pencil") }.help("Renombrar sesión")
+                if let stop {
+                    Button(action: stop) { Label("Detener", systemImage: "stop.circle") }
+                        .help("Termina esta sesión en segundo plano (⌘W). La conversación se conserva.")
+                }
                 if let tabTty {
                     Button {
                         TerminalJumper.jump(to: tabTty)

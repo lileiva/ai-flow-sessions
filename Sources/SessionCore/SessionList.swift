@@ -27,10 +27,10 @@ public enum SessionList {
     /// A conversation moved to the background takes the place of the one its terminal started with.
     public static func items(sessions: [Session], hosted: [HostedRef],
                              registry: ClaudeRegistry = ClaudeRegistry()) -> [ListItem] {
-        let superseded = registry.superseded(in: sessions)
+        let hidden = registry.hidden(in: sessions)
         let ttys = Dictionary(sessions.map { ($0.id, $0.tty) }) { a, _ in a }
         var unmatched = hosted
-        var items = sessions.filter { !superseded.contains($0.id) }.map { s -> ListItem in
+        var items = sessions.filter { !hidden.contains($0.id) }.map { s -> ListItem in
             let job = registry.process(s.id)?.jobId
             let origin = registry.parkedOrigin(of: s.id).flatMap { ttys[$0] }
             let tty = origin ?? s.tty
@@ -124,12 +124,15 @@ public enum ClaudeCommand {
         return result
     }
 
-    /// Whether `ps -t <tty> -o comm=` lists a Claude. Background ones retitle themselves
-    /// ("claude bg-spare"), so only the first word of the name counts.
-    public static func isRunning(psComm: String) -> Bool {
-        psComm.split(separator: "\n").contains {
-            (String($0) as NSString).lastPathComponent.split(separator: " ").first == "claude"
-        }
+    /// Terminals where a Claude is alive, from `ps -axo tty=,comm=`. Background ones retitle
+    /// themselves ("claude bg-spare"), so only the first word of the name counts.
+    public static func ttysRunning(ps: String) -> Set<String> {
+        Set(ps.split(separator: "\n").compactMap { line in
+            let words = line.split(separator: " ")
+            guard words.count > 1, words[0] != "??",
+                  (String(words[1]) as NSString).lastPathComponent == "claude" else { return nil }
+            return String(words[0])
+        })
     }
 
     private static func quote(_ s: String) -> String {

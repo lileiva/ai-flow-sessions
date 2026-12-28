@@ -10,11 +10,16 @@ public struct ClaudeProcess: Equatable, Sendable {
     /// Claude's title for it; forks carry a "⑂".
     public let name: String?
     public let startedAt: Double
+    /// An empty session Claude's daemon keeps warm for the next fork; nobody opened it.
+    public let isSpare: Bool
+    /// Since when Claude reports itself idle; nil while it works.
+    public let idleSince: Date?
 
     public init(sessionId: String, jobId: String? = nil, parkedJobId: String? = nil, name: String? = nil,
-                startedAt: Double = 0) {
+                startedAt: Double = 0, isSpare: Bool = false, idleSince: Date? = nil) {
         (self.sessionId, self.jobId, self.parkedJobId) = (sessionId, jobId, parkedJobId)
         (self.name, self.startedAt) = (name, startedAt)
+        (self.isSpare, self.idleSince) = (isSpare, idleSince)
     }
 
     private struct Raw: Decodable {
@@ -24,12 +29,18 @@ public struct ClaudeProcess: Equatable, Sendable {
         let parkedJobId: String?
         let name: String?
         let startedAt: Double?
+        let spare: Bool?
+        let status: String?
+        let statusUpdatedAt: Double?
     }
 
     public static func parse(_ data: Data) -> ClaudeProcess? {
         guard let raw = try? JSONDecoder().decode(Raw.self, from: data) else { return nil }
         return ClaudeProcess(sessionId: raw.sessionId, jobId: raw.kind == "bg" ? raw.jobId : nil,
-                             parkedJobId: raw.parkedJobId, name: raw.name, startedAt: raw.startedAt ?? 0)
+                             parkedJobId: raw.parkedJobId, name: raw.name, startedAt: raw.startedAt ?? 0,
+                             isSpare: raw.spare ?? false,
+                             idleSince: raw.status == "idle"
+                                 ? raw.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) } : nil)
     }
 }
 
@@ -64,9 +75,17 @@ public struct ClaudeRegistry: Equatable, Sendable {
         process(sessionId)?.jobId.map(ClaudeCommand.attach) ?? "claude --resume \(sessionId)"
     }
 
-    /// Sessions that went on as a background job which is also listed: the job replaces them.
-    public func superseded(in sessions: [Session]) -> Set<String> {
-        Set(sessions.compactMap { parkedOrigin(of: $0.id) })
+    /// Sessions not worth a row: those replaced by the background job they went on as
+    /// (when it is also listed), and the daemon's empty spares.
+    public func hidden(in sessions: [Session]) -> Set<String> {
+        Set(sessions.compactMap { parkedOrigin(of: $0.id) }
+            + sessions.map(\.id).filter { process($0)?.isSpare == true })
+    }
+
+    /// Sessions left in the background that are idle, and since when. They never get a Stop
+    /// event, so once their job is gone they would look busy forever.
+    public var parkedIdle: [String: Date] {
+        bySession.compactMapValues { $0.parkedJobId == nil ? nil : $0.idleSince }
     }
 
     func attachedSession(tty: String, in sessions: [Session]) -> Session? {

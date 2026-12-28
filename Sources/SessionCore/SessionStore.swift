@@ -35,6 +35,16 @@ public struct SessionStore: Sendable {
         sessions[id]?.seen = true
     }
 
+    /// Working sessions known to be idle since a given time. Not news to the user, so already seen.
+    public mutating func settle(_ idle: [String: Date]) {
+        for (id, since) in idle where sessions[id]?.status == .working {
+            sessions[id]?.status = .waiting
+            sessions[id]?.statusSince = since
+            sessions[id]?.summary = nil
+            sessions[id]?.seen = true
+        }
+    }
+
     public mutating func setSummary(_ summary: String, for id: String) {
         sessions[id]?.summary = summary
     }

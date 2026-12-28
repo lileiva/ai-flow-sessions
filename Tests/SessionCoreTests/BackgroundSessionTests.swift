@@ -90,16 +90,47 @@ import Testing
 
     @Test func supersededSessionsAreOnlyThoseWhoseJobIsListed() {
         let r = ClaudeRegistry([parked, job])
-        #expect(r.superseded(in: [s("orig", tty: "a"), s("job-id", tty: "b")]) == ["orig"])
-        #expect(r.superseded(in: [s("orig", tty: "a")]).isEmpty)
+        #expect(r.hidden(in: [s("orig", tty: "a"), s("job-id", tty: "b")]) == ["orig"])
+        #expect(r.hidden(in: [s("orig", tty: "a")]).isEmpty)
     }
 
-    @Test func daemonProcessesCountAsClaudeSoForksAreNotPruned() {
-        // `ps -t <tty> -o comm=` for a fork, a tab, a full path and a tab where claude exited.
-        #expect(ClaudeCommand.isRunning(psComm: "claude bg-spare\nengram\ncaffeinate\n"))
-        #expect(ClaudeCommand.isRunning(psComm: "/bin/zsh\nclaude\nengram\n"))
-        #expect(ClaudeCommand.isRunning(psComm: "/Users/me/.local/bin/claude\n"))
-        #expect(!ClaudeCommand.isRunning(psComm: "/bin/zsh\nclaude-other\n"))
-        #expect(!ClaudeCommand.isRunning(psComm: ""))
+    @Test func onlyTtysWithALiveClaudeCount_soForksStayAndClosedOnesGo() {
+        let ps = """
+        ttys022  claude bg-spare
+        ttys022  engram
+        ttys004  /bin/zsh
+        ttys004  claude
+        ttys005  /Users/me/.local/bin/claude
+        ttys023  /bin/zsh
+        ttys024  claude-other
+        ??       claude bg-pty-host
+        """
+        #expect(ClaudeCommand.ttysRunning(ps: ps) == ["ttys022", "ttys004", "ttys005"])
+    }
+
+    @Test func prewarmedSpareSessionsAreNotListed() throws {
+        let raw = #"{"sessionId":"sp","kind":"bg","jobId":"sp","spare":true}"#
+        let spare = try #require(ClaudeProcess.parse(Data(raw.utf8)))
+        let r = ClaudeRegistry([spare])
+        #expect(r.hidden(in: [s("sp", tty: "ttys035")]) == ["sp"])
+        #expect(SessionList.items(sessions: [s("sp", tty: "ttys035")], hosted: [], registry: r).isEmpty)
+    }
+
+    @Test func parkedSessionLeftIdleStopsLookingBusy() throws {
+        // Its job finished and is gone, so the original is listed again, still without a Stop.
+        let raw = #"{"sessionId":"s1","kind":"interactive","parkedJobId":"j","status":"idle","statusUpdatedAt":60000}"#
+        let r = ClaudeRegistry([try #require(ClaudeProcess.parse(Data(raw.utf8)))])
+        var store = SessionStore()
+        store.apply(HookEvent(event: "PostToolUse", sessionId: "s1", cwd: "/p", transcriptPath: "", tty: "t",
+                              timestamp: Date(timeIntervalSince1970: 50)))
+        store.settle(r.parkedIdle)
+        #expect(store.sessions["s1"]?.status == .waiting)
+        #expect(store.sessions["s1"]?.statusSince == Date(timeIntervalSince1970: 60))
+        #expect(store.needsYouCount == 0)
+    }
+
+    @Test func sessionThatWentBackToWorkIsNotSettled() {
+        let raw = #"{"sessionId":"s1","kind":"interactive","parkedJobId":"j","status":"busy"}"#
+        #expect(ClaudeRegistry([ClaudeProcess.parse(Data(raw.utf8))!]).parkedIdle.isEmpty)
     }
 }

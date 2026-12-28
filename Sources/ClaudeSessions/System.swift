@@ -30,9 +30,9 @@ func run(_ path: String, _ args: [String], stdin: String? = nil, env: [String: S
 }
 
 enum TerminalJumper {
-    static func ttyRunsClaude(_ tty: String) -> Bool {
-        guard let out = run("/bin/ps", ["-t", tty, "-o", "comm="]) else { return true } // unsure → keep
-        return ClaudeCommand.isRunning(psComm: out)
+    /// Terminals with a live claude; nil when ps fails, so nothing is dropped on a guess.
+    static func ttysRunningClaude() -> Set<String>? {
+        run("/bin/ps", ["-axo", "tty=,comm="]).map(ClaudeCommand.ttysRunning(ps:))
     }
 
     /// Brings the iTerm2 or Terminal.app tab that owns this tty to the front.
@@ -164,5 +164,13 @@ enum Summarizer {
         let line = out?.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n").first
         return (line?.isEmpty == false) ? line : nil
+    }
+}
+
+enum BackgroundAgent {
+    /// Ends a background session; Claude keeps its conversation (`claude attach` reopens it).
+    static func stop(_ jobId: String) async -> Bool {
+        guard let claude = Summarizer.claudePath else { return false }
+        return await Task.detached { run(claude, ["stop", jobId]) != nil }.value
     }
 }
