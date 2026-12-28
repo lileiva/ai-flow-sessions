@@ -93,4 +93,13 @@ import Testing
         #expect(r.superseded(in: [s("orig", tty: "a"), s("job-id", tty: "b")]) == ["orig"])
         #expect(r.superseded(in: [s("orig", tty: "a")]).isEmpty)
     }
+
+    @Test func daemonProcessesCountAsClaudeSoForksAreNotPruned() {
+        // `ps -t <tty> -o comm=` for a fork, a tab, a full path and a tab where claude exited.
+        #expect(ClaudeCommand.isRunning(psComm: "claude bg-spare\nengram\ncaffeinate\n"))
+        #expect(ClaudeCommand.isRunning(psComm: "/bin/zsh\nclaude\nengram\n"))
+        #expect(ClaudeCommand.isRunning(psComm: "/Users/me/.local/bin/claude\n"))
+        #expect(!ClaudeCommand.isRunning(psComm: "/bin/zsh\nclaude-other\n"))
+        #expect(!ClaudeCommand.isRunning(psComm: ""))
+    }
 }

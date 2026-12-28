@@ -32,7 +32,7 @@ func run(_ path: String, _ args: [String], stdin: String? = nil, env: [String: S
 enum TerminalJumper {
     static func ttyRunsClaude(_ tty: String) -> Bool {
         guard let out = run("/bin/ps", ["-t", tty, "-o", "comm="]) else { return true } // unsure → keep
-        return out.split(separator: "\n").contains { $0.hasSuffix("claude") }
+        return ClaudeCommand.isRunning(psComm: out)
     }
 
     /// Brings the iTerm2 or Terminal.app tab that owns this tty to the front.

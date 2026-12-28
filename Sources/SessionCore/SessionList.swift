@@ -124,6 +124,14 @@ public enum ClaudeCommand {
         return result
     }
 
+    /// Whether `ps -t <tty> -o comm=` lists a Claude. Background ones retitle themselves
+    /// ("claude bg-spare"), so only the first word of the name counts.
+    public static func isRunning(psComm: String) -> Bool {
+        psComm.split(separator: "\n").contains {
+            (String($0) as NSString).lastPathComponent.split(separator: " ").first == "claude"
+        }
+    }
+
     private static func quote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
