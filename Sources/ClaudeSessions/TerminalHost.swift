@@ -211,12 +211,7 @@ final class TerminalHost: ObservableObject {
     }
 
     @discardableResult
-    func start(cwd: String, resumeSessionId: String? = nil) -> HostedTerminal {
-        start(cwd: cwd, command: resumeSessionId.map { "claude --resume \($0)" })
-    }
-
-    @discardableResult
-    func start(cwd: String, command: String?) -> HostedTerminal {
+    func start(cwd: String, command: String? = nil) -> HostedTerminal {
         add(HostedTerminal(cwd: cwd, command: command, tmux: TmuxHost.enabled))
     }
 

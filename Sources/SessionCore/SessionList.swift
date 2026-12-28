@@ -12,19 +12,38 @@ public struct ListItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let session: Session?
     public let hostedId: String?
+    /// Set when the session runs in Claude's daemon rather than in a terminal.
+    public var jobId: String? = nil
+    /// The terminal was left behind when its conversation went to the background: it may be
+    /// showing Claude's agent view or another agent, so don't type answers into it.
+    public var isParked = false
+    /// The iTerm/Terminal tab to jump to; nil when there is none.
+    public var tabTty: String? = nil
 }
 
 public enum SessionList {
     /// Keeps the order of `sessions`; hosted terminals with no session yet go last.
     /// Hosted rows use a stable "host:" id so selection survives the session appearing.
-    public static func items(sessions: [Session], hosted: [HostedRef]) -> [ListItem] {
+    /// A conversation moved to the background takes the place of the one its terminal started with.
+    public static func items(sessions: [Session], hosted: [HostedRef],
+                             registry: ClaudeRegistry = ClaudeRegistry()) -> [ListItem] {
+        let superseded = registry.superseded(in: sessions)
+        let ttys = Dictionary(sessions.map { ($0.id, $0.tty) }) { a, _ in a }
         var unmatched = hosted
-        var items = sessions.map { s -> ListItem in
-            if let i = unmatched.firstIndex(where: { !$0.tty.isEmpty && $0.tty == s.tty }) {
+        var items = sessions.filter { !superseded.contains($0.id) }.map { s -> ListItem in
+            let job = registry.process(s.id)?.jobId
+            let origin = registry.parkedOrigin(of: s.id).flatMap { ttys[$0] }
+            let tty = origin ?? s.tty
+            if let i = unmatched.firstIndex(where: { h in
+                !h.tty.isEmpty && (h.tty == tty || registry.attachedSession(tty: h.tty, in: sessions)?.id == s.id)
+            }) {
                 let h = unmatched.remove(at: i)
-                return ListItem(id: "host:\(h.id)", session: s, hostedId: h.id)
+                return ListItem(id: "host:\(h.id)", session: s, hostedId: h.id, jobId: job,
+                                isParked: origin != nil && h.tty == origin)
             }
-            return ListItem(id: s.id, session: s, hostedId: nil)
+            let tab = job == nil ? s.tty : origin
+            return ListItem(id: s.id, session: s, hostedId: nil, jobId: job, isParked: origin != nil,
+                            tabTty: tab?.isEmpty == false ? tab : nil)
         }
         items += unmatched.map { ListItem(id: "host:\($0.id)", session: nil, hostedId: $0.id) }
         return items
@@ -61,6 +80,9 @@ extension SessionList {
         items.compactMap { item in
             guard let hosted = item.hostedId else { return nil }
             let tmux = tmuxBacked.contains(hosted) ? Tmux.sessionName(hostedId: hosted) : nil
+            if let s = item.session, let job = item.jobId {
+                return Restorable(command: ClaudeCommand.attach(job), cwd: s.cwd, tmuxSession: tmux)
+            }
             if let s = item.session { return Restorable(sessionId: s.id, cwd: s.cwd, tmuxSession: tmux) }
             guard let command = commands[hosted], let cwd = cwds[hosted] else { return nil }
             return Restorable(command: command, cwd: cwd, tmuxSession: tmux)
@@ -81,10 +103,25 @@ public enum ClaudeCommand {
             return (["claude agents"] + rest.map(quote)).joined(separator: " ")
         case "attach" where !rest.isEmpty:
             // Takes a single id or name; ps has dropped the quotes around a name with spaces.
-            return "claude attach " + quote(rest.joined(separator: " "))
+            return attach(rest.joined(separator: " "))
         default:
             return nil
         }
+    }
+
+    /// Opens a background session; closing the terminal leaves it running.
+    public static func attach(_ job: String) -> String { "claude attach " + quote(job) }
+
+    /// Terminals showing a background session, from `ps -axo tty=,args=`: tty → id or name.
+    public static func attached(ps: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for line in ps.split(separator: "\n") {
+            let words = line.split(separator: " ").map(String.init)
+            guard words.count > 3, words[0] != "??", words[2] == "attach",
+                  (words[1] as NSString).lastPathComponent == "claude" else { continue }
+            result[words[0]] = words[3...].joined(separator: " ")
+        }
+        return result
     }
 
     private static func quote(_ s: String) -> String {

@@ -171,7 +171,7 @@ struct MainView: View {
     /// terminals without a Claude session get their own section at the end.
     private var groups: [SidebarGroup] {
         let all = SessionList.items(sessions: SessionOrdering.byName(model.sessions) { model.info(for: $0).title },
-                                    hosted: host.refs)
+                                    hosted: host.refs, registry: model.registry)
         let home = NSHomeDirectory()
         let byKey = Dictionary(grouping: all.filter { $0.session != nil }) {
             SessionGroups.key(cwd: $0.session!.cwd, home: home)
@@ -252,7 +252,7 @@ struct MainView: View {
     }
 
     private func openHere(_ s: Session) {
-        select("host:" + host.start(cwd: s.cwd, resumeSessionId: s.id).id)
+        select("host:" + host.start(cwd: s.cwd, command: model.registry.openCommand(sessionId: s.id)).id)
     }
 
     var body: some View {
@@ -279,15 +279,16 @@ struct MainView: View {
         // Native double-click/right-click handling; a TapGesture(count: 2) on rows
         // makes List wait for a second click and swallows/delays selection.
         .contextMenu(forSelectionType: String.self) { ids in
-            if let s = externalSession(ids) {
-                Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
+            if let item = externalItem(ids), let s = item.session {
+                if let tty = item.tabTty { Button("Ir a la pestaña") { TerminalJumper.jump(to: tty) } }
                 Button("Abrir aquí") { openHere(s) }
             }
             if ids.count == 1, let s = ids.first.flatMap(item(id:))?.session {
                 Button("Renombrar…") { rename(s) }
             }
         } primaryAction: { ids in
-            if let s = externalSession(ids) { TerminalJumper.jump(to: s.tty) }
+            guard let item = externalItem(ids), let s = item.session else { return }
+            if let tty = item.tabTty { TerminalJumper.jump(to: tty) } else { openHere(s) }
         }
         .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 420)
         .safeAreaInset(edge: .top) {
@@ -308,16 +309,16 @@ struct MainView: View {
     @ViewBuilder private func row(for item: ListItem) -> some View {
         let t = item.hostedId.flatMap(host.terminal(id:))
         if let s = item.session {
-            SessionRow(session: s, info: model.info(for: s), now: model.now, isHosted: t != nil, git: model.git[s.cwd],
-                       onAnswer: t.map { t in { allow in t.answerPermission(allow: allow) } })
+            SessionRow(session: s, info: model.info(for: s), now: model.now, isHosted: t != nil,
+                       isBackground: item.jobId != nil, git: model.git[s.cwd],
+                       onAnswer: item.isParked ? nil : t.map { t in { allow in t.answerPermission(allow: allow) } })
         } else if t != nil {
             ShellRow()
         }
     }
 
-    private func externalSession(_ ids: Set<String>) -> Session? {
-        guard let item = ids.first.flatMap(item(id:)), item.hostedId == nil else { return nil }
-        return item.session
+    private func externalItem(_ ids: Set<String>) -> ListItem? {
+        ids.first.flatMap(item(id:)).flatMap { $0.hostedId == nil ? $0 : nil }
     }
 
     @ViewBuilder private var detail: some View {
@@ -327,14 +328,14 @@ struct MainView: View {
         } else if let item = selected, let t = item.hostedId.flatMap(host.terminal(id:)) {
             VStack(spacing: 0) {
                 HostedHeader(session: item.session, info: item.session.map(model.info(for:)), now: model.now,
-                             onAnswer: { allow in t.answerPermission(allow: allow) },
-                             onCompact: { t.runCommand("/compact") },
+                             onAnswer: item.isParked ? nil : { allow in t.answerPermission(allow: allow) },
+                             onCompact: item.isParked ? nil : { t.runCommand("/compact") },
                              onRename: item.session.map { s in { rename(s) } })
                 Divider()
                 TerminalContainer(terminal: t).id(t.id)
             }
-        } else if let s = selected?.session {
-            SessionDetail(session: s, info: model.info(for: s), now: model.now,
+        } else if let item = selected, let s = item.session {
+            SessionDetail(session: s, tabTty: item.tabTty, isBackground: item.jobId != nil, info: model.info(for: s), now: model.now,
                           history: model.history(for: s, limit: 10), rename: { rename(s) }) { openHere(s) }
         } else {
             Text("Elige una sesión o crea una con ＋").foregroundStyle(.secondary)
@@ -400,21 +401,21 @@ struct MainView: View {
                     return true
                 }
                 host.workInProgress = { [model, host] in
-                    SessionList.items(sessions: model.sessions, hosted: host.refs).compactMap { item in
+                    SessionList.items(sessions: model.sessions, hosted: host.refs, registry: model.registry).compactMap { item in
                         guard let t = item.hostedId.flatMap(host.terminal(id:)),
-                              let reason = CloseGuard.warning(status: item.session?.status,
+                              let reason = CloseGuard.warning(status: item.jobId == nil ? item.session?.status : nil,
                                                               runningCommands: t.runningCommands) else { return nil }
                         return (item.session.map { model.info(for: $0).title } ?? t.projectName, reason)
                     }
                 }
                 // Reads the model each time: a captured `items` would be frozen at this moment.
                 host.snapshotRestorable = { [model, host] in
-                    Self.restorableNow(items: SessionList.items(sessions: model.sessions, hosted: host.refs), host: host)
+                    Self.restorableNow(items: SessionList.items(sessions: model.sessions, hosted: host.refs, registry: model.registry), host: host)
                 }
             }
             .sheet(isPresented: $showSearch) {
                 SearchView { r in
-                    select("host:" + host.start(cwd: r.cwd, resumeSessionId: r.id).id)
+                    select("host:" + host.start(cwd: r.cwd, command: model.registry.openCommand(sessionId: r.id)).id)
                 }
             }
     }
@@ -425,7 +426,8 @@ extension MainView {
     func closeTerminal(id: String) {
         guard let t = host.terminal(id: id) else { return }
         let rowId = "host:" + id
-        let status = item(id: rowId)?.session?.status
+        // A background session keeps running in Claude's daemon when its terminal closes.
+        let status = item(id: rowId).flatMap { $0.jobId == nil ? $0.session?.status : nil }
         if let warning = CloseGuard.warning(status: status, runningCommands: t.runningCommands) {
             let alert = NSAlert()
             alert.messageText = "¿Cerrar la terminal de \(item(id: rowId)?.session.map { model.info(for: $0).title } ?? t.projectName)?"
@@ -442,7 +444,7 @@ extension MainView {
             selection.remove(rowId)
             if selection.isEmpty, !rest.isEmpty { select(rest[min(i, rest.count - 1)]) }
         }
-        if let sessionId = item(id: rowId)?.session?.id { model.forget(sessionId) }
+        if let closed = item(id: rowId), closed.jobId == nil, let s = closed.session { model.forget(s.id) }
         host.close(t)
     }
 
@@ -512,8 +514,8 @@ struct MultiPane: View {
         if let t = item.hostedId.flatMap(host.terminal(id:)) {
             VStack(spacing: 0) {
                 HostedHeader(session: item.session, info: item.session.map(info), now: now,
-                             onAnswer: { allow in t.answerPermission(allow: allow) },
-                             onCompact: { t.runCommand("/compact") },
+                             onAnswer: item.isParked ? nil : { allow in t.answerPermission(allow: allow) },
+                             onCompact: item.isParked ? nil : { t.runCommand("/compact") },
                              onRename: item.session.map { s in { rename(s) } })
                 Divider()
                 TerminalContainer(terminal: t, autoFocus: false).id(t.id)
@@ -523,9 +525,9 @@ struct MultiPane: View {
             VStack(spacing: 10) {
                 HostedHeader(session: s, info: info(s), now: now, onRename: { rename(s) })
                 Spacer()
-                Text("Corre en iTerm/Terminal").foregroundStyle(.secondary)
+                Text(item.jobId == nil ? "Corre en iTerm/Terminal" : "Corre en segundo plano").foregroundStyle(.secondary)
                 HStack {
-                    Button("Ir a la pestaña") { TerminalJumper.jump(to: s.tty) }
+                    if let tty = item.tabTty { Button("Ir a la pestaña") { TerminalJumper.jump(to: tty) } }
                     Button("Abrir aquí") { openHere(s) }
                 }
                 Spacer()
@@ -684,6 +686,7 @@ struct SessionRow: View {
     let info: SessionInfo
     let now: Date
     var isHosted = false
+    var isBackground = false
     var git: GitStatus? = nil
     var onAnswer: ((Bool) -> Void)?
 
@@ -699,8 +702,9 @@ struct SessionRow: View {
                         .lineLimit(1)
                         .help(session.cwd)
                     if !isHosted {
-                        Image(systemName: "arrow.up.forward.square").font(.caption).foregroundStyle(.tertiary)
-                            .help("Corre en iTerm/Terminal")
+                        Image(systemName: isBackground ? "arrow.triangle.branch" : "arrow.up.forward.square")
+                            .font(.caption).foregroundStyle(.tertiary)
+                            .help(isBackground ? "Corre en segundo plano (/fork)" : "Corre en iTerm/Terminal")
                     }
                     Spacer()
                     Text("\(session.minutes(at: now)) min")
@@ -746,6 +750,9 @@ struct SessionRow: View {
 
 struct SessionDetail: View {
     let session: Session
+    /// nil when no iTerm/Terminal tab shows it, e.g. a fork.
+    let tabTty: String?
+    let isBackground: Bool
     let info: SessionInfo
     let now: Date
     let history: [Turn]
@@ -762,17 +769,20 @@ struct SessionDetail: View {
                 SessionMeta(info: info)
                 Spacer()
                 Button(action: rename) { Image(systemName: "pencil") }.help("Renombrar sesión")
-                Button {
-                    TerminalJumper.jump(to: session.tty)
-                } label: {
-                    Label("Ir a la pestaña", systemImage: "arrow.up.forward.app")
+                if let tabTty {
+                    Button {
+                        TerminalJumper.jump(to: tabTty)
+                    } label: {
+                        Label("Ir a la pestaña", systemImage: "arrow.up.forward.app")
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
                 }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(session.tty.isEmpty)
                 Button(action: openHere) {
                     Label("Abrir aquí", systemImage: "rectangle.portrait.and.arrow.forward")
                 }
-                .help("Retoma esta conversación dentro de la app (claude --resume). Ciérrala antes en iTerm.")
+                .help(isBackground
+                      ? "Muestra esta sesión en segundo plano dentro de la app (claude attach)."
+                      : "Retoma esta conversación dentro de la app (claude --resume). Ciérrala antes en iTerm.")
             }
 
             Text(session.summary ?? session.status.placeholder)

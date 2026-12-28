@@ -14,6 +14,9 @@ final class SessionsModel: ObservableObject {
     @Published private(set) var names = SessionNames(url: FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-sessions/names.json"))
 
+    /// Which sessions run in Claude's daemon (`/fork`) and which terminals show them.
+    @Published private(set) var registry = SessionsModel.loadRegistry()
+
     private var store = SessionStore()
     private var offset: UInt64 = 0
     private var pending = ""
@@ -31,7 +34,22 @@ final class SessionsModel: ObservableObject {
     let eventsURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-sessions/events.jsonl")
 
-    var needsYouCount: Int { store.needsYouCount }
+    var needsYouCount: Int {
+        let hidden = registry.superseded(in: sessions)
+        return sessions.filter { $0.needsYou && !hidden.contains($0.id) }.count
+    }
+
+    nonisolated private static func loadRegistry() -> ClaudeRegistry {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+        return .load(directory: dir, attached: ClaudeCommand.attached(ps: run("/bin/ps", ["-axo", "tty=,args="]) ?? ""))
+    }
+
+    private func refreshRegistry() {
+        Task.detached {
+            let snapshot = Self.loadRegistry()
+            await MainActor.run { if self.registry != snapshot { self.registry = snapshot } }
+        }
+    }
 
     func markSeen(_ id: String) {
         guard store.sessions[id]?.seen == false else { return }
@@ -59,6 +77,7 @@ final class SessionsModel: ObservableObject {
         if ticks % 10 == 0 { pruneDeadSessions() }
         if ticks % 15 == 1 { refreshGit() }
         if ticks % 3 == 0 { refreshStats() }
+        if ticks % 2 == 0 { refreshRegistry() }
     }
 
     private func readNewEvents(isReplay: Bool) {
@@ -187,7 +206,11 @@ final class SessionsModel: ObservableObject {
         if let model = st?.model, let used = st?.contextTokens {
             percent = ContextWindow.percent(used: used, window: ContextWindow.size(model: model, configured: configuredWindows, used: used))
         }
-        return SessionInfo(title: names.name(for: s.id) ?? st?.customTitle ?? path, path: path,
+        let process = registry.process(s.id)
+        // Forks share the folder and may copy the original's title; Claude's own name tells them apart.
+        let background = process?.jobId == nil ? nil : process?.name
+        let name = names.name(for: s.id) ?? registry.parkedOrigin(of: s.id).flatMap(names.name(for:))
+        return SessionInfo(title: name ?? background ?? st?.customTitle ?? path, path: path,
                            model: st?.model.map(ModelName.display), effort: st?.effort, contextPercent: percent)
     }
 
