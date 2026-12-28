@@ -49,10 +49,20 @@ import Testing
         #expect(ContextWindow.size(model: "claude-opus-5-5", configured: settings, used: 10) == 1_000_000)
     }
 
-    @Test func defaultsTo200kUnlessThe1mVariantOrUsageSaysOtherwise() {
-        #expect(ContextWindow.size(model: "claude-sonnet-5-5", configured: [:], used: 10) == 200_000)
-        #expect(ContextWindow.size(model: "claude-sonnet-5-5[1m]", configured: [:], used: 10) == 1_000_000)
-        #expect(ContextWindow.size(model: "claude-sonnet-5-5", configured: [:], used: 300_000) == 1_000_000)
+    @Test func claude5AndLaterDefaultTo1M_evenWhenSettingsDontKnowTheModelYet() {
+        let settings = ["claude-opus-5-5": 1_000_000]
+        for model in ["claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5", "claude-sonnet-6"] {
+            #expect(ContextWindow.size(model: model, configured: settings, used: 198_155) == 1_000_000)
+        }
+        #expect(ContextWindow.size(model: "claude-opus-5-6", configured: ["claude-opus-5-6": 400_000], used: 10) == 400_000)
+    }
+
+    @Test func olderModelsDefaultTo200kUnlessThe1mVariantOrUsageSaysOtherwise() {
+        for model in ["claude-haiku-4-5", "claude-sonnet-4-5-20250929", "claude-3-5-sonnet-20241022", "gpt-x"] {
+            #expect(ContextWindow.size(model: model, configured: [:], used: 10) == 200_000)
+        }
+        #expect(ContextWindow.size(model: "claude-sonnet-4-5[1m]", configured: [:], used: 10) == 1_000_000)
+        #expect(ContextWindow.size(model: "claude-sonnet-4-5", configured: [:], used: 300_000) == 1_000_000)
     }
 
     @Test func percentIsRoundedAndCapped() {

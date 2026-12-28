@@ -54,11 +54,18 @@ extension Transcript {
 
 public enum ContextWindow {
     /// The window Claude Code compacts against: `modelSettings.<id>.autoCompactWindow` when set,
-    /// 1M for "[1m]" models or when usage already went past 200k, else 200k.
+    /// 1M for Claude 5 and later, "[1m]" models or when usage already went past 200k, else 200k.
     public static func size(model: String, configured: [String: Int], used: Int) -> Int {
         let id = model.replacingOccurrences(of: "[1m]", with: "")
         if let w = configured[model] ?? configured[id] { return w }
-        return model.hasSuffix("[1m]") || used > 200_000 ? 1_000_000 : 200_000
+        return isClaude5OrLater(id) || model.hasSuffix("[1m]") || used > 200_000 ? 1_000_000 : 200_000
+    }
+
+    /// "claude-opus-5-6" → true. Claude 3 ids put the version first ("claude-3-5-sonnet") → false.
+    private static func isClaude5OrLater(_ id: String) -> Bool {
+        let parts = id.split(separator: "-")
+        guard parts.count >= 3, parts[0] == "claude", Int(parts[1]) == nil, let major = Int(parts[2]) else { return false }
+        return major >= 5
     }
 
     public static func percent(used: Int, window: Int) -> Int {
