@@ -25,6 +25,7 @@ public enum Tmux {
     set -g history-limit 50000
     set -g default-terminal "xterm-256color"
     set -ga terminal-overrides ",xterm-256color:Tc:smcup@:rmcup@"
+    set -s terminal-features[100] "xterm-256color:hyperlinks"
     set -g allow-passthrough on
     set -g focus-events on
     set -g set-clipboard on
@@ -32,6 +33,11 @@ public enum Tmux {
     set -g exit-empty on
 
     """
+
+    /// The config's hyperlinks line for a server already running, which never rereads the
+    /// config: lets the URL behind a link's text through. Applies to clients attached afterwards.
+    public static let enableHyperlinksArgs =
+        ["set", "-s", "terminal-features[100]", "xterm-256color:hyperlinks"]
 
     /// Creates the session or, if it is still alive, attaches to it (`-A`); the command only
     /// runs when it is created.

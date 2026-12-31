@@ -161,6 +161,7 @@ final class TerminalHost: ObservableObject {
         // Terminals that lived on in tmux come straight back; only the others need "Retomar".
         let plan = RestorePlan.make(saved: saved, live: TmuxHost.liveSessions())
         pendingRestore = plan.pending
+        if !plan.attach.isEmpty { TmuxHost.run(Tmux.enableHyperlinksArgs) }
         for session in plan.attach {
             guard let id = Tmux.hostedId(session: session) else { continue }
             let cwd = saved.first { $0.tmuxSession == session }?.cwd

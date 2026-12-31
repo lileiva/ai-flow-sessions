@@ -37,6 +37,14 @@ import Testing
         }
     }
 
+    /// Without the "hyperlinks" feature tmux drops the URL behind Claude's markdown links, so
+    /// ⌘-click had nothing to open. A server that outlived an update needs it set too, at a
+    /// fixed index so relaunching doesn't pile up copies.
+    @Test func hyperlinksReachTheTerminalOnNewAndLiveServers() {
+        #expect(Tmux.config.contains("set -s terminal-features[100] \"xterm-256color:hyperlinks\""))
+        #expect(Tmux.enableHyperlinksArgs == ["set", "-s", "terminal-features[100]", "xterm-256color:hyperlinks"])
+    }
+
     @Test func listsOnlyTheAppsSessions() {
         let out = "afs-1\t/Users/ana/web\nmine\t/tmp\nafs-2\t/Users/ana/api\n"
         #expect(Tmux.parseSessions(out) == ["afs-1", "afs-2"])
